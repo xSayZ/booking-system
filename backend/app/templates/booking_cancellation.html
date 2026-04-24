@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html>
+<body style="font-family: Inter, sans-serif; max-width: 600px; margin: 0 auto; padding: 40px 20px; color: #1a1a1a;">
+  <h2 style="font-size: 24px; font-weight: 600; margin-bottom: 8px;">Bokning avbokad</h2>
+  <p style="color: #666; margin-bottom: 24px;">Din bokning har avbokats.</p>
+  <div style="background: #f5f5f5; border-radius: 8px; padding: 20px; margin-bottom: 24px;">
+    <p style="margin: 0 0 8px;"><strong>{{ booking.entity_name }}</strong></p>
+    <p style="margin: 0 0 8px; color: #666;">{{ booking.start_time }} — {{ booking.end_time }}</p>
+    <p style="margin: 0; color: #666;"><strong>Anledning:</strong> {{ reason }}</p>
+  </div>
+</body>
+</html>

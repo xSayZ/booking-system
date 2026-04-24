@@ -1,0 +1,57 @@
+@import url('https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400&family=Figtree:wght@400;500;600;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --rjl-red: #C8102E;
+    --rjl-red-dark: #A80D25;
+    --rjl-red-pale: #FDF0F2;
+    --surface: #FAFAF8;
+    --surface-warm: #F3F0EB;
+    --text: #1C1C1C;
+    --text-secondary: #555;
+    --text-muted: #999;
+    --border: #E0DDD7;
+  }
+
+  html {
+    font-size: 17px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    font-family: 'Figtree', sans-serif;
+    background: #FAFAF8;
+    color: #1C1C1C;
+  }
+}
+
+@layer utilities {
+  /* Admin sidebar text utilities */
+  .text-white-22 { color: rgba(255,255,255,0.22); }
+  .text-white-28 { color: rgba(255,255,255,0.28); }
+  .text-white-30 { color: rgba(255,255,255,0.30); }
+  .text-white-38 { color: rgba(255,255,255,0.38); }
+  .text-white-45 { color: rgba(255,255,255,0.45); }
+  .text-white-48 { color: rgba(255,255,255,0.48); }
+  .text-white-55 { color: rgba(255,255,255,0.55); }
+  .text-white-60 { color: rgba(255,255,255,0.60); }
+  .text-white-70 { color: rgba(255,255,255,0.70); }
+  .text-white-75 { color: rgba(255,255,255,0.75); }
+  .text-white-78 { color: rgba(255,255,255,0.78); }
+  .bg-white-05 { background: rgba(255,255,255,0.05); }
+  .bg-white-06 { background: rgba(255,255,255,0.06); }
+  .bg-white-07 { background: rgba(255,255,255,0.07); }
+  .bg-white-08 { background: rgba(255,255,255,0.08); }
+  .bg-white-09 { background: rgba(255,255,255,0.09); }
+  .bg-white-10 { background: rgba(255,255,255,0.10); }
+  .bg-white-12 { background: rgba(255,255,255,0.12); }
+  .border-white-06 { border-color: rgba(255,255,255,0.06); }
+  .border-white-08 { border-color: rgba(255,255,255,0.08); }
+  .border-white-10 { border-color: rgba(255,255,255,0.10); }
+  .border-white-15 { border-color: rgba(255,255,255,0.15); }
+  .border-white-20 { border-color: rgba(255,255,255,0.20); }
+}

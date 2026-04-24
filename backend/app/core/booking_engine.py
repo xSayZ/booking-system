@@ -1,0 +1,257 @@
+from datetime import datetime, date, time, UTC
+from uuid import UUID
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, func, exists
+from fastapi import HTTPException
+from app.models.booking import Booking
+from app.models.bookable_window import BookableWindow
+from app.models.user import User
+
+
+async def get_active_booking_count(db: AsyncSession, user_id: UUID) -> int:
+    result = await db.execute(
+        select(func.count())
+        .select_from(Booking)
+        .where(
+            Booking.booked_by == user_id,
+            Booking.status == "confirmed",
+        )
+    )
+    return result.scalar_one()
+
+
+async def get_matching_window(
+    db: AsyncSession,
+    entity_id: UUID,
+    entity_type: str,
+    booking_date: date,
+    start_time: time,
+    end_time: time,
+) -> BookableWindow | None:
+    """
+    Find a bookable window that exactly matches the requested
+    start_time and end_time on the given date.
+    """
+    day_of_week = booking_date.weekday()
+
+    result = await db.execute(
+        select(BookableWindow).where(
+            BookableWindow.entity_id == entity_id,
+            BookableWindow.entity_type == entity_type,
+            BookableWindow.start_time == start_time,
+            BookableWindow.end_time == end_time,
+        )
+    )
+    windows = result.scalars().all()
+
+    for window in windows:
+        if window.day_of_week and day_of_week not in window.day_of_week:
+            continue
+        if window.valid_from and booking_date < window.valid_from:
+            continue
+        if window.valid_until and booking_date > window.valid_until:
+            continue
+        if window.blackout_dates and booking_date in window.blackout_dates:
+            continue
+        return window
+
+    return None
+
+
+async def _has_conflict(
+    db: AsyncSession,
+    entity_id: UUID,
+    start_time: datetime,
+    end_time: datetime,
+    exclude_booking_id: UUID | None = None,
+) -> bool:
+    """
+    Returns True if a confirmed booking overlaps the given range.
+    Uses EXISTS — no full row loading.
+    """
+    conflict_q = select(Booking.id).where(
+        Booking.entity_id == entity_id,
+        Booking.status == "confirmed",
+        Booking.start_time < end_time,
+        Booking.end_time > start_time,
+    )
+    if exclude_booking_id:
+        conflict_q = conflict_q.where(Booking.id != exclude_booking_id)
+
+    result = await db.execute(select(exists(conflict_q)))
+    return result.scalar()
+
+
+async def create_booking(
+    db: AsyncSession,
+    redis,
+    entity_id: UUID,
+    entity_type: str,
+    location_id: UUID,
+    instance_id: UUID,
+    start_time: datetime,
+    end_time: datetime,
+    user: User,
+    title: str | None = None,
+    notes: str | None = None,
+) -> Booking:
+
+    # 1. Validate window BEFORE acquiring lock (read-only, safe outside lock)
+    window = await get_matching_window(
+        db,
+        entity_id=entity_id,
+        entity_type=entity_type,
+        booking_date=start_time.date(),
+        start_time=start_time.time(),
+        end_time=end_time.time(),
+    )
+    if not window:
+        raise HTTPException(
+            status_code=400,
+            detail="Selected time does not match any available booking window",
+        )
+
+    # 2. Lock, then do ALL mutable checks + insert atomically
+    lock_key = f"lock:{entity_id}:{start_time.isoformat()}:{end_time.isoformat()}"
+    lock = redis.lock(lock_key, timeout=10)
+
+    async with lock:
+        # Booking-limit check inside lock to prevent concurrent over-booking
+        active_count = await get_active_booking_count(db, user.id)
+        if active_count >= 99:
+            raise HTTPException(
+                status_code=400,
+                detail="Booking limit reached — maximum 99 active bookings",
+            )
+
+        if await _has_conflict(db, entity_id, start_time, end_time):
+            raise HTTPException(
+                status_code=409,
+                detail="This time slot is already booked",
+            )
+
+        booking = Booking(
+            instance_id=instance_id,
+            location_id=location_id,
+            entity_id=entity_id,
+            entity_type=entity_type,
+            booked_by=user.id,
+            start_time=start_time,
+            end_time=end_time,
+            title=title,
+            notes=notes,
+            status="confirmed",
+            admin_status="pending_review",
+            created_at=datetime.now(UTC),
+        )
+        db.add(booking)
+        await db.commit()
+        await db.refresh(booking)
+
+    return booking
+
+
+async def cancel_booking(
+    db: AsyncSession,
+    booking_id: UUID,
+    cancelled_by: User,
+    reason: str,
+    send_email: bool = False,
+) -> Booking:
+    result = await db.execute(select(Booking).where(Booking.id == booking_id))
+    booking = result.scalar_one_or_none()
+
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    if booking.status == "cancelled":
+        raise HTTPException(status_code=400, detail="Booking is already cancelled")
+
+    is_owner = booking.booked_by == cancelled_by.id
+    is_admin = False  # TODO: proper permission check
+
+    if not is_owner and not is_admin:
+        raise HTTPException(status_code=403, detail="Not allowed to cancel this booking")
+
+    booking.status = "cancelled"
+    booking.cancelled_by = cancelled_by.id
+    booking.cancel_reason = reason
+    booking.updated_at = datetime.now(UTC)
+
+    await db.commit()
+    await db.refresh(booking)
+
+    # TODO: if send_email and is_admin — send cancellation email to user
+
+    return booking
+
+
+async def admin_modify_booking(
+    db: AsyncSession,
+    redis,
+    booking_id: UUID,
+    admin: User,
+    new_start_time: datetime | None = None,
+    new_end_time: datetime | None = None,
+    new_entity_id: UUID | None = None,
+    new_entity_type: str | None = None,
+    new_title: str | None = None,
+    new_notes: str | None = None,
+) -> Booking:
+    result = await db.execute(select(Booking).where(Booking.id == booking_id))
+    booking = result.scalar_one_or_none()
+
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    if booking.status == "cancelled":
+        raise HTTPException(status_code=400, detail="Cannot modify a cancelled booking")
+
+    start = new_start_time or booking.start_time
+    end = new_end_time or booking.end_time
+    entity_id = new_entity_id or booking.entity_id
+    entity_type = new_entity_type or booking.entity_type
+
+    time_changed = new_start_time or new_end_time or new_entity_id
+
+    if time_changed:
+        window = await get_matching_window(
+            db,
+            entity_id=entity_id,
+            entity_type=entity_type,
+            booking_date=start.date(),
+            start_time=start.time(),
+            end_time=end.time(),
+        )
+        if not window:
+            raise HTTPException(
+                status_code=400,
+                detail="New time does not match any available booking window",
+            )
+
+        lock_key = f"lock:{entity_id}:{start.isoformat()}:{end.isoformat()}"
+        lock = redis.lock(lock_key, timeout=10)
+
+        async with lock:
+            if await _has_conflict(db, entity_id, start, end, booking.id):
+                raise HTTPException(
+                    status_code=409,
+                    detail="New time slot is already booked",
+                )
+
+            booking.start_time = start
+            booking.end_time = end
+            booking.entity_id = entity_id
+            booking.entity_type = entity_type
+
+    # Apply metadata changes regardless of which branch ran
+    if new_title is not None:
+        booking.title = new_title
+    if new_notes is not None:
+        booking.notes = new_notes
+    if new_entity_type is not None:
+        booking.entity_type = new_entity_type
+
+    booking.updated_at = datetime.now(UTC)
+    await db.commit()
+    await db.refresh(booking)
+
+    return booking
