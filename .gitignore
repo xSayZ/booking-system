@@ -14,9 +14,10 @@ dist/
 
 # Node / SvelteKit
 node_modules/
-.svelte-kit/
-build/
+.nuxt/
+.output/
 .vercel/
+
 
 # Misc
 .DS_Store
