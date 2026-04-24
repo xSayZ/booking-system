@@ -1,23 +1,23 @@
 # Python
 __pycache__/
-*.pyc
-.venv/
+*.py[cod]
 *.egg-info/
-.pytest_cache/
-
-# Node
-node_modules/
-.nuxt/
-.output/
+.venv/
+venv/
 dist/
+*.egg
 
-# Env
+# Environment
 .env
-*.env.local
+.env.*
+!.env.example
 
-# Docker
-*.log
+# Node / SvelteKit
+node_modules/
+.svelte-kit/
+build/
+.vercel/
 
-# OS
+# Misc
 .DS_Store
-Thumbs.db.venv/
+*.log
