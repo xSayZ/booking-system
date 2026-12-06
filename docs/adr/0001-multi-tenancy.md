@@ -54,6 +54,24 @@ which tenants exist.
 10. **Provisioning:** creating a tenant runs `CREATE DATABASE` + role, migrations to head, then
     seeds the first admin. Offboarding runs export, then a retention period, then `DROP DATABASE`.
 
+## Deployment: same-origin API, Host passed through (added in P0-2a)
+- The browser calls the API **same-origin** on the tenant's host (relative `/api/...`), so the
+  backend sees that host. There is no CORS configuration.
+- Whatever sits in front of the backend must forward `/api` **with the original `Host`
+  header**. Dev: the Nuxt dev server proxies `/api` (`nitro.devProxy`, `changeOrigin: false`).
+  Production: nginx in front of the static SPA does the same, e.g.
+  `location /api/ { proxy_pass http://backend:8000; proxy_set_header Host $host; }`
+  (the frontend image has no such proxy yet; it is part of the hosting setup, P2-3).
+- The backend reads **only** `Host` (lowercased, port and trailing dot stripped). It never
+  reads `X-Forwarded-Host`/`Forwarded`, so a proxy that rewrites `Host` breaks tenant
+  resolution instead of silently trusting a client header. The edge must reject or
+  overwrite client-supplied `Host` values for hosts it doesn't serve.
+- Hostname → tenant lookups are cached in process for 60 s (hits and misses), so a
+  suspension or a new hostname takes effect within a minute. `/api/health` and the API
+  docs are tenantless and work on any host; every other route depends on `get_tenant`
+  (enforced by a route-enumeration test).
+- Links in emails use the resolved tenant hostname with `BASE_URL`'s scheme and port.
+
 ## Alternatives considered
 - *Shared schema + `instance_id` + Row-Level Security:* cheapest to run, but isolation depends
   on every query being correct. Rejected: the product owner wants physical separation, and it's

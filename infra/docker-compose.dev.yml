@@ -6,14 +6,19 @@ services:
     volumes:
       - ../backend:/app        # Hot reload — code changes apply instantly
     ports:
-      - "8000:8000"
+      - "8000:8000"            # /api/health and /api/docs work on any host; tenant routes need a tenant host
     env_file: .env
+    environment:
+      CONTROL_DATABASE_URL: ${CONTROL_DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${CONTROL_POSTGRES_DB:-booking_control}}
     depends_on:
       db:
         condition: service_healthy
+      control-db-init:
+        condition: service_completed_successfully
       redis:
         condition: service_started
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    # Control-plane schema is migrated on start (dev only). Tenant data: `alembic upgrade head`.
+    command: sh -c "alembic -c alembic_control.ini upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
   frontend:
     build:
@@ -23,9 +28,12 @@ services:
       - ../frontend:/app
       - /app/node_modules      # Don't overwrite node_modules with host
     ports:
-      - "3000:3000"
+      - "3000:3000"            # open http://demo.localhost:3000 (the tenant comes from the host)
     env_file: .env
-    command: npm run dev
+    environment:
+      NUXT_DEV_API_PROXY: http://backend:8000   # /api is proxied here with the original Host
+    depends_on: [backend]
+    command: npm run dev -- --host 0.0.0.0
 
   db:
     image: postgres:16-alpine
@@ -42,6 +50,23 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+
+  # One-shot: create the control-plane database (ADR 0001) next to the tenant data DB.
+  # Idempotent, and works on an existing volume (initdb scripts only run on an empty one).
+  control-db-init:
+    image: postgres:16-alpine
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+      CONTROL_DB: ${CONTROL_POSTGRES_DB:-booking_control}
+    depends_on:
+      db:
+        condition: service_healthy
+    # Create it, or (if that fails because it exists) prove it's reachable.
+    command: sh -c 'createdb "$$CONTROL_DB" 2>/dev/null || psql -d "$$CONTROL_DB" -c "SELECT 1" >/dev/null'
+    restart: "no"
 
   redis:
     image: redis:7-alpine

@@ -37,6 +37,9 @@ jobs:
     env:
       TEST_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
       DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
+      # Control plane (ADR 0001): a second database on the same server, created below.
+      TEST_CONTROL_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/control_test
+      CONTROL_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/control_test
       REDIS_URL: redis://localhost:6379
       SECRET_KEY: ci-only-not-a-real-secret-0123456789abcdef
     steps:
@@ -47,6 +50,8 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Create control-plane database
+        run: psql "postgresql://test:test@localhost:5432/test" -c "CREATE DATABASE control_test"
 
       - name: Lint
         run: ruff check . --output-format=github
@@ -55,6 +60,13 @@ jobs:
 
       - name: Tests (unit + integration)
         run: pytest -q
+
+      - name: Control-plane migrations (upgrade, check, round-trip)
+        run: |
+          alembic -c alembic_control.ini upgrade head
+          alembic -c alembic_control.ini check
+          alembic -c alembic_control.ini downgrade base
+          alembic -c alembic_control.ini upgrade head
 
       - name: Migrations apply and match models
         run: |

@@ -1,6 +1,7 @@
 import os
 import secrets
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -13,11 +14,11 @@ MAGIC_LINK_EXPIRE_MINUTES = 15
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
-def create_access_token(data: dict) -> str:
-    to_encode = data.copy()
+def create_access_token(*, user_id: UUID, tenant_id: UUID) -> str:
+    """JWT bound to one tenant (ADR 0001 §2). Carries IDs only, no personal data."""
     expire = datetime.now(UTC) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire})
-    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    payload = {"user_id": str(user_id), "tid": str(tenant_id), "exp": expire}
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
 
 def decode_access_token(token: str) -> dict | None:

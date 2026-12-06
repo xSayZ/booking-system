@@ -6,21 +6,27 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.booking_engine import admin_modify_booking, cancel_booking, create_booking
+from app.core.booking_engine import (
+    admin_modify_booking,
+    cancel_booking,
+    create_booking,
+    get_tenant_booking,
+)
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_role
 from app.core.redis import redis_client
 from app.models.booking import Booking
 from app.models.user import User
+from app.tenancy.resolver import ResolvedTenant, get_tenant
 
 router = APIRouter(tags=["bookings"])
 
 
 class BookingCreate(BaseModel):
+    # No instance_id: the tenant comes from the Host header, never from the client.
     entity_id: UUID
     entity_type: str
     location_id: UUID
-    instance_id: UUID
     start_time: datetime
     end_time: datetime
     title: str | None = None
@@ -63,6 +69,7 @@ class BookingResponse(BaseModel):
 @router.post("/api/bookings", response_model=BookingResponse)
 async def make_booking(
     payload: BookingCreate,
+    tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -72,7 +79,7 @@ async def make_booking(
         entity_id=payload.entity_id,
         entity_type=payload.entity_type,
         location_id=payload.location_id,
-        instance_id=payload.instance_id,
+        tenant_id=tenant.id,
         start_time=payload.start_time,
         end_time=payload.end_time,
         user=current_user,
@@ -119,11 +126,13 @@ async def get_booking(
 async def cancel_my_booking(
     booking_id: UUID,
     payload: BookingCancel,
+    tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     booking = await cancel_booking(
         db=db,
+        tenant_id=tenant.id,
         booking_id=booking_id,
         cancelled_by=current_user,
         reason=payload.reason,
@@ -135,12 +144,14 @@ async def cancel_my_booking(
 async def modify_booking(
     booking_id: UUID,
     payload: BookingModify,
+    tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
     booking = await admin_modify_booking(
         db=db,
         redis=redis_client,
+        tenant_id=tenant.id,
         booking_id=booking_id,
         admin=current_user,
         new_start_time=payload.start_time,
@@ -156,14 +167,11 @@ async def modify_booking(
 @router.patch("/api/admin/bookings/{booking_id}/acknowledge")
 async def acknowledge_booking(
     booking_id: UUID,
+    tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    result = await db.execute(select(Booking).where(Booking.id == booking_id))
-    booking = result.scalar_one_or_none()
-
-    if not booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
+    booking = await get_tenant_booking(db, tenant.id, booking_id)
 
     booking.admin_status = "acknowledged"
     booking.updated_at = datetime.now(UTC)
@@ -178,14 +186,11 @@ async def acknowledge_booking(
 @router.patch("/api/admin/bookings/{booking_id}/flag")
 async def flag_booking(
     booking_id: UUID,
+    tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    result = await db.execute(select(Booking).where(Booking.id == booking_id))
-    booking = result.scalar_one_or_none()
-
-    if not booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
+    booking = await get_tenant_booking(db, tenant.id, booking_id)
 
     booking.admin_status = "flagged"
     booking.updated_at = datetime.now(UTC)

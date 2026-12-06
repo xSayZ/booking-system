@@ -22,8 +22,9 @@ async def test_health(client):
     assert r.status_code == 200
 
 
-async def test_unauthenticated_requests_are_rejected(client):
-    r = await client.get("/api/bookings")
+async def test_unauthenticated_requests_are_rejected(client, make_tenant):
+    tenant = await make_tenant()
+    r = await client.get("/api/bookings", headers={"Host": tenant.host})
     assert r.status_code in (401, 403)
 
 

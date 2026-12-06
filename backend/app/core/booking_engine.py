@@ -8,7 +8,64 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import has_role
 from app.models.bookable_window import BookableWindow
 from app.models.booking import Booking
+from app.models.location import Location
+from app.models.resource import Resource
+from app.models.room import Room
 from app.models.user import User
+
+
+def lock_key(tenant_id: UUID, entity_id: UUID, start: datetime, end: datetime) -> str:
+    """Redis lock key for a slot, prefixed with the tenant (ADR 0001)."""
+    return f"t:{tenant_id}:lock:{entity_id}:{start.isoformat()}:{end.isoformat()}"
+
+
+async def get_tenant_booking(db: AsyncSession, tenant_id: UUID, booking_id: UUID) -> Booking:
+    """Load a booking of the resolved tenant, or 404.
+
+    Interim guard for the shared database (P0-2a): stops an admin from acting on another
+    tenant's booking by UUID. Becomes redundant once each tenant has its own DB (P0-2b).
+    """
+    result = await db.execute(
+        select(Booking).where(Booking.id == booking_id, Booking.instance_id == tenant_id)
+    )
+    booking = result.scalar_one_or_none()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    return booking
+
+
+_ENTITY_MODELS = {"room": Room, "resource": Resource}
+
+
+async def require_tenant_entity(
+    db: AsyncSession,
+    tenant_id: UUID,
+    entity_id: UUID,
+    entity_type: str,
+    location_id: UUID | None = None,
+) -> None:
+    """404 unless the entity (and its location) belongs to the resolved tenant.
+
+    Required because lock keys are tenant-prefixed: without this, two tenants could take
+    different locks for the same entity and double-book it. If `location_id` is given, the
+    entity must be at that location. Interim (shared DB, P0-2a); redundant from P0-2b.
+    """
+    model = _ENTITY_MODELS.get(entity_type)
+    if model is None:
+        raise HTTPException(status_code=404, detail="Entity not found")
+    query = (
+        select(model.id)
+        .join(Location, Location.id == model.location_id)
+        .where(
+            model.id == entity_id,
+            model.instance_id == tenant_id,
+            Location.instance_id == tenant_id,
+        )
+    )
+    if location_id is not None:
+        query = query.where(model.location_id == location_id)
+    if (await db.execute(query)).scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Entity not found")
 
 
 async def get_active_booking_count(db: AsyncSession, user_id: UUID) -> int:
@@ -91,13 +148,16 @@ async def create_booking(
     entity_id: UUID,
     entity_type: str,
     location_id: UUID,
-    instance_id: UUID,
+    tenant_id: UUID,
     start_time: datetime,
     end_time: datetime,
     user: User,
     title: str | None = None,
     notes: str | None = None,
 ) -> Booking:
+    # 0. The entity and location must be this tenant's (the lock below is tenant-scoped).
+    await require_tenant_entity(db, tenant_id, entity_id, entity_type, location_id)
+
     # 1. Validate window BEFORE acquiring lock (read-only, safe outside lock)
     window = await get_matching_window(
         db,
@@ -114,8 +174,7 @@ async def create_booking(
         )
 
     # 2. Lock, then do ALL mutable checks + insert atomically
-    lock_key = f"lock:{entity_id}:{start_time.isoformat()}:{end_time.isoformat()}"
-    lock = redis.lock(lock_key, timeout=10)
+    lock = redis.lock(lock_key(tenant_id, entity_id, start_time, end_time), timeout=10)
 
     async with lock:
         # Booking-limit check inside lock to prevent concurrent over-booking
@@ -133,7 +192,7 @@ async def create_booking(
             )
 
         booking = Booking(
-            instance_id=instance_id,
+            instance_id=tenant_id,
             location_id=location_id,
             entity_id=entity_id,
             entity_type=entity_type,
@@ -155,16 +214,14 @@ async def create_booking(
 
 async def cancel_booking(
     db: AsyncSession,
+    tenant_id: UUID,
     booking_id: UUID,
     cancelled_by: User,
     reason: str,
     send_email: bool = False,
 ) -> Booking:
-    result = await db.execute(select(Booking).where(Booking.id == booking_id))
-    booking = result.scalar_one_or_none()
+    booking = await get_tenant_booking(db, tenant_id, booking_id)
 
-    if not booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
     if booking.status == "cancelled":
         raise HTTPException(status_code=400, detail="Booking is already cancelled")
 
@@ -190,6 +247,7 @@ async def cancel_booking(
 async def admin_modify_booking(
     db: AsyncSession,
     redis,
+    tenant_id: UUID,
     booking_id: UUID,
     admin: User,
     new_start_time: datetime | None = None,
@@ -203,11 +261,8 @@ async def admin_modify_booking(
     if not has_role(admin, "admin"):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
-    result = await db.execute(select(Booking).where(Booking.id == booking_id))
-    booking = result.scalar_one_or_none()
+    booking = await get_tenant_booking(db, tenant_id, booking_id)
 
-    if not booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
     if booking.status == "cancelled":
         raise HTTPException(status_code=400, detail="Cannot modify a cancelled booking")
 
@@ -215,6 +270,10 @@ async def admin_modify_booking(
     end = new_end_time or booking.end_time
     entity_id = new_entity_id or booking.entity_id
     entity_type = new_entity_type or booking.entity_type
+
+    if new_entity_id or new_entity_type:
+        # Moving to another entity: it must be this tenant's (the lock is tenant-scoped).
+        await require_tenant_entity(db, tenant_id, entity_id, entity_type)
 
     time_changed = new_start_time or new_end_time or new_entity_id
 
@@ -233,8 +292,7 @@ async def admin_modify_booking(
                 detail="New time does not match any available booking window",
             )
 
-        lock_key = f"lock:{entity_id}:{start.isoformat()}:{end.isoformat()}"
-        lock = redis.lock(lock_key, timeout=10)
+        lock = redis.lock(lock_key(tenant_id, entity_id, start, end), timeout=10)
 
         async with lock:
             if await _has_conflict(db, entity_id, start, end, booking.id):
