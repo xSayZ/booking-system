@@ -1,7 +1,10 @@
-from sqlalchemy import Column, String, Boolean, Integer, ARRAY, ForeignKey, Enum
-from sqlalchemy.dialects.postgresql import UUID
-from app.core.database import Base
 import uuid
+
+from sqlalchemy import ARRAY, Boolean, Column, Enum, ForeignKey, Integer, String
+from sqlalchemy.dialects.postgresql import UUID
+
+from app.core.database import Base
+
 
 class Resource(Base):
     __tablename__ = "resources"

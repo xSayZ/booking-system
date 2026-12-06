@@ -1,13 +1,15 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from pydantic import BaseModel, EmailStr
-from app.core.database import get_db
-from app.core.security import create_access_token, generate_magic_token
-from app.core.redis import redis_client
-from app.models.user import User
-from app.core.email import send_magic_link
 import os
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, EmailStr
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.core.email import send_magic_link
+from app.core.redis import redis_client
+from app.core.security import create_access_token, generate_magic_token
+from app.models.user import User
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -38,11 +40,7 @@ async def request_magic_link(
 
     # Generate token and store in Redis
     token = generate_magic_token()
-    await redis_client.setex(
-        f"magic:{token}",
-        MAGIC_LINK_EXPIRE,
-        str(user.id)
-    )
+    await redis_client.setex(f"magic:{token}", MAGIC_LINK_EXPIRE, str(user.id))
 
     await send_magic_link(to=user.email, token=token)
 
@@ -71,9 +69,11 @@ async def verify_magic_link(
         raise HTTPException(status_code=404, detail="User not found")
 
     # Issue JWT
-    access_token = create_access_token(data={
-        "user_id": str(user.id),
-        "email": user.email,
-    })
+    access_token = create_access_token(
+        data={
+            "user_id": str(user.id),
+            "email": user.email,
+        }
+    )
 
     return {"access_token": access_token, "token_type": "bearer"}

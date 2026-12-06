@@ -1,9 +1,10 @@
-from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
-from pydantic import BaseModel
+from datetime import date, time
 from uuid import UUID
-from datetime import time, date
-from typing import Optional
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.bookable_window import BookableWindow
@@ -16,12 +17,12 @@ class WindowCreate(BaseModel):
     entity_id: UUID
     entity_type: str
     location_id: UUID
-    day_of_week: Optional[list[int]] = None
+    day_of_week: list[int] | None = None
     start_time: time
     end_time: time
-    valid_from: Optional[date] = None
-    valid_until: Optional[date] = None
-    blackout_dates: Optional[list[date]] = None
+    valid_from: date | None = None
+    valid_until: date | None = None
+    blackout_dates: list[date] | None = None
 
 
 class WindowResponse(BaseModel):
@@ -29,7 +30,7 @@ class WindowResponse(BaseModel):
     entity_id: UUID
     entity_type: str
     location_id: UUID
-    day_of_week: Optional[list[int]]
+    day_of_week: list[int] | None
     start_time: time
     end_time: time
 

@@ -1,7 +1,10 @@
-from sqlalchemy import Column, String, Boolean, ForeignKey, Enum, DateTime
-from sqlalchemy.dialects.postgresql import UUID
-from app.core.database import Base
 import uuid
+
+from sqlalchemy import Column, DateTime, Enum, ForeignKey, String
+from sqlalchemy.dialects.postgresql import UUID
+
+from app.core.database import Base
+
 
 class Booking(Base):
     __tablename__ = "bookings"
@@ -20,7 +23,10 @@ class Booking(Base):
     booking_group_id = Column(UUID(as_uuid=True), nullable=True)
     session_id = Column(UUID(as_uuid=True), nullable=True)
     status = Column(Enum("confirmed", "cancelled", name="booking_status_enum"), default="confirmed")
-    admin_status = Column(Enum("pending_review", "acknowledged", "flagged", name="admin_status_enum"), default="pending_review")
+    admin_status = Column(
+        Enum("pending_review", "acknowledged", "flagged", name="admin_status_enum"),
+        default="pending_review",
+    )
     cancelled_by = Column(UUID(as_uuid=True), nullable=True)
     cancel_reason = Column(String, nullable=True)
     override_by = Column(UUID(as_uuid=True), nullable=True)

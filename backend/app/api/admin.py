@@ -1,10 +1,11 @@
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from typing import Optional
-from uuid import UUID
 from datetime import datetime
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.booking import Booking
@@ -21,7 +22,7 @@ class BookingQueueItem(BaseModel):
     booked_by: UUID
     start_time: datetime
     end_time: datetime
-    title: Optional[str]
+    title: str | None
     status: str
     admin_status: str
     created_at: datetime
@@ -32,9 +33,9 @@ class BookingQueueItem(BaseModel):
 
 @router.get("/bookings", response_model=list[BookingQueueItem])
 async def get_admin_booking_queue(
-    admin_status: Optional[str] = Query(None),
-    entity_type: Optional[str] = Query(None),
-    location_id: Optional[UUID] = Query(None),
+    admin_status: str | None = Query(None),
+    entity_type: str | None = Query(None),
+    location_id: UUID | None = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):

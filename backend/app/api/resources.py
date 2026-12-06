@@ -1,9 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from pydantic import BaseModel
 from uuid import UUID
-from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.resource import Resource
@@ -16,7 +17,7 @@ class ResourceCreate(BaseModel):
     name: str
     location_id: UUID
     instance_id: UUID
-    category: Optional[str] = None
+    category: str | None = None
     pool_size: int = 1
     booking_mode: str = "pooled"
     portable: bool = False
@@ -27,7 +28,7 @@ class ResourceResponse(BaseModel):
     name: str
     location_id: UUID
     instance_id: UUID
-    category: Optional[str]
+    category: str | None
     pool_size: int
     booking_mode: str
     portable: bool
@@ -40,8 +41,10 @@ class ResourceResponse(BaseModel):
 class ResourceBulkCreate(BaseModel):
     resources: list[ResourceCreate]
 
+
 class ResourceBulkDelete(BaseModel):
     ids: list[UUID]
+
 
 @router.get("/api/resources", response_model=list[ResourceResponse])
 async def get_resources(
@@ -85,6 +88,7 @@ async def create_resource(
     await db.refresh(resource)
     return resource
 
+
 @router.post("/api/admin/resources/bulk", response_model=list[ResourceResponse])
 async def create_resources_bulk(
     payload: ResourceBulkCreate,
@@ -105,9 +109,7 @@ async def delete_resources_bulk(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    result = await db.execute(
-        select(Resource).where(Resource.id.in_(payload.ids))
-    )
+    result = await db.execute(select(Resource).where(Resource.id.in_(payload.ids)))
     resources = result.scalars().all()
 
     for resource in resources:
@@ -115,6 +117,7 @@ async def delete_resources_bulk(
 
     await db.commit()
     return {"deleted": len(resources)}
+
 
 @router.patch("/api/admin/resources/{resource_id}/restore", response_model=ResourceResponse)
 async def restore_resource(

@@ -1,7 +1,10 @@
-from sqlalchemy import Column, String, Boolean, Integer, ARRAY, ForeignKey
-from sqlalchemy.dialects.postgresql import UUID
-from app.core.database import Base
 import uuid
+
+from sqlalchemy import ARRAY, Boolean, Column, ForeignKey, Integer, String
+from sqlalchemy.dialects.postgresql import UUID
+
+from app.core.database import Base
+
 
 class Room(Base):
     __tablename__ = "rooms"

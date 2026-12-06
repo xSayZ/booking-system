@@ -1,10 +1,12 @@
-from datetime import date, time, datetime, timedelta
-from uuid import UUID
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
-from app.models.booking import Booking
-from app.models.bookable_window import BookableWindow
 import calendar
+from datetime import date, datetime, time
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.bookable_window import BookableWindow
+from app.models.booking import Booking
 
 
 def _windows_for_day(
@@ -37,8 +39,7 @@ def _day_status(
     booked_count = sum(
         1
         for w in valid_windows
-        if (datetime.combine(day, w.start_time),
-            datetime.combine(day, w.end_time)) in booked_slots
+        if (datetime.combine(day, w.start_time), datetime.combine(day, w.end_time)) in booked_slots
     )
 
     if booked_count == 0:
@@ -62,7 +63,11 @@ async def get_day_status(
     red    — all windows fully booked
     """
     windows, booked_slots = await _fetch_windows_and_bookings(
-        db, entity_id, entity_type, day, day,
+        db,
+        entity_id,
+        entity_type,
+        day,
+        day,
     )
     valid = _windows_for_day(windows, day)
     return _day_status(valid, booked_slots, day)
@@ -83,7 +88,11 @@ async def get_month_availability(
     last_day = date(year, month, days_in_month)
 
     windows, booked_slots = await _fetch_windows_and_bookings(
-        db, entity_id, entity_type, first_day, last_day,
+        db,
+        entity_id,
+        entity_type,
+        first_day,
+        last_day,
     )
 
     result = {}

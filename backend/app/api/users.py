@@ -1,8 +1,10 @@
 from fastapi import APIRouter, Depends
+
 from app.core.dependencies import get_current_user
 from app.models.user import User
 
 router = APIRouter(prefix="/api/users", tags=["users"])
+
 
 @router.get("/me")
 async def get_me(current_user: User = Depends(get_current_user)):
@@ -16,5 +18,7 @@ async def get_me(current_user: User = Depends(get_current_user)):
         "phone": current_user.phone,
         "is_admin": current_user.is_admin,
         "is_super_admin": current_user.is_super_admin,
-        "default_location_id": str(current_user.default_location_id) if current_user.default_location_id else None,
+        "default_location_id": str(current_user.default_location_id)
+        if current_user.default_location_id
+        else None,
     }
