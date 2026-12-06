@@ -1,14 +1,15 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from pydantic import BaseModel
+from datetime import UTC, datetime
 from uuid import UUID
-from datetime import datetime
-from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.booking_engine import admin_modify_booking, cancel_booking, create_booking
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.redis import redis_client
-from app.core.booking_engine import create_booking, cancel_booking, admin_modify_booking
 from app.models.booking import Booking
 from app.models.user import User
 
@@ -22,8 +23,8 @@ class BookingCreate(BaseModel):
     instance_id: UUID
     start_time: datetime
     end_time: datetime
-    title: Optional[str] = None
-    notes: Optional[str] = None
+    title: str | None = None
+    notes: str | None = None
 
 
 class BookingCancel(BaseModel):
@@ -32,12 +33,12 @@ class BookingCancel(BaseModel):
 
 
 class BookingModify(BaseModel):
-    start_time: Optional[datetime] = None
-    end_time: Optional[datetime] = None
-    entity_id: Optional[UUID] = None
-    entity_type: Optional[str] = None
-    title: Optional[str] = None
-    notes: Optional[str] = None
+    start_time: datetime | None = None
+    end_time: datetime | None = None
+    entity_id: UUID | None = None
+    entity_type: str | None = None
+    title: str | None = None
+    notes: str | None = None
 
 
 class BookingResponse(BaseModel):
@@ -49,8 +50,8 @@ class BookingResponse(BaseModel):
     booked_by: UUID
     start_time: datetime
     end_time: datetime
-    title: Optional[str]
-    notes: Optional[str]
+    title: str | None
+    notes: str | None
     status: str
     admin_status: str
     created_at: datetime
@@ -86,10 +87,12 @@ async def get_my_bookings(
     current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(
-        select(Booking).where(
+        select(Booking)
+        .where(
             Booking.booked_by == current_user.id,
             Booking.status == "confirmed",
-        ).order_by(Booking.start_time)
+        )
+        .order_by(Booking.start_time)
     )
     return result.scalars().all()
 
@@ -164,7 +167,7 @@ async def acknowledge_booking(
         raise HTTPException(status_code=404, detail="Booking not found")
 
     booking.admin_status = "acknowledged"
-    booking.updated_at = __import__('datetime').datetime.utcnow()
+    booking.updated_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(booking)
 
@@ -186,7 +189,7 @@ async def flag_booking(
         raise HTTPException(status_code=404, detail="Booking not found")
 
     booking.admin_status = "flagged"
-    booking.updated_at = __import__('datetime').datetime.utcnow()
+    booking.updated_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(booking)
 

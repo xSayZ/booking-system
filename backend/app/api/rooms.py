@@ -1,9 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from pydantic import BaseModel
 from uuid import UUID
-from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.room import Room
@@ -16,11 +17,11 @@ class RoomCreate(BaseModel):
     name: str
     location_id: UUID
     instance_id: UUID
-    capacity: Optional[int] = None
-    floor: Optional[str] = None
-    address_detail: Optional[str] = None
-    equipment: Optional[list[str]] = None
-    attendance_required: Optional[bool] = False
+    capacity: int | None = None
+    floor: str | None = None
+    address_detail: str | None = None
+    equipment: list[str] | None = None
+    attendance_required: bool | None = False
 
 
 class RoomResponse(BaseModel):
@@ -28,10 +29,10 @@ class RoomResponse(BaseModel):
     name: str
     location_id: UUID
     instance_id: UUID
-    capacity: Optional[int]
-    floor: Optional[str]
-    address_detail: Optional[str]
-    equipment: Optional[list[str]]
+    capacity: int | None
+    floor: str | None
+    address_detail: str | None
+    equipment: list[str] | None
     attendance_required: bool
     active: bool
 

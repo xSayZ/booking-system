@@ -1,7 +1,10 @@
-from sqlalchemy import Column, Time, Date, ForeignKey, Enum, ARRAY, Integer
-from sqlalchemy.dialects.postgresql import UUID
-from app.core.database import Base
 import uuid
+
+from sqlalchemy import ARRAY, Column, Date, Enum, ForeignKey, Integer, Time
+from sqlalchemy.dialects.postgresql import UUID
+
+from app.core.database import Base
+
 
 class BookableWindow(Base):
     __tablename__ = "bookable_windows"

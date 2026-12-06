@@ -1,14 +1,15 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
-from app.api.users import router as users_router
-from app.api.rooms import router as rooms_router
+from app.api.availability import router as availability_router
+from app.api.bookings import router as bookings_router
 from app.api.locations import router as locations_router
 from app.api.resources import router as resources_router
-from app.api.bookings import router as bookings_router
+from app.api.rooms import router as rooms_router
+from app.api.users import router as users_router
 from app.api.windows import router as windows_router
-from app.api.availability import router as availability_router
-from app.api.admin import router as admin_router
 
 app = FastAPI(
     title="Booking System API",
@@ -37,6 +38,7 @@ app.include_router(bookings_router)
 app.include_router(windows_router)
 app.include_router(availability_router)
 app.include_router(admin_router)
+
 
 @app.get("/api/health")
 async def health():

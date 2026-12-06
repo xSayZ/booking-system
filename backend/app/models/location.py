@@ -1,7 +1,10 @@
-from sqlalchemy import Column, String, Boolean
-from sqlalchemy.dialects.postgresql import UUID
-from app.core.database import Base
 import uuid
+
+from sqlalchemy import Boolean, Column, String
+from sqlalchemy.dialects.postgresql import UUID
+
+from app.core.database import Base
+
 
 class Location(Base):
     __tablename__ = "locations"

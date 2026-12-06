@@ -1,8 +1,9 @@
-import aiosmtplib
+import os
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from jinja2 import Environment, FileSystemLoader
-import os
+
+import aiosmtplib
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 SMTP_HOST = os.environ.get("SMTP_HOST", "")
 SMTP_PORT = int(os.environ.get("SMTP_PORT", 587))
@@ -12,9 +13,8 @@ SMTP_FROM = os.environ.get("SMTP_FROM", "noreply@example.com")
 BASE_URL = os.environ.get("BASE_URL", "http://localhost:3000")
 
 template_env = Environment(
-    loader=FileSystemLoader(
-        os.path.join(os.path.dirname(__file__), "../templates")
-    )
+    autoescape=select_autoescape(["html"]),
+    loader=FileSystemLoader(os.path.join(os.path.dirname(__file__), "../templates")),
 )
 
 

@@ -1,10 +1,12 @@
-from datetime import datetime, date, time, UTC
+from datetime import UTC, date, datetime, time
 from uuid import UUID
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, exists
+
 from fastapi import HTTPException
-from app.models.booking import Booking
+from sqlalchemy import exists, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.models.bookable_window import BookableWindow
+from app.models.booking import Booking
 from app.models.user import User
 
 
@@ -95,7 +97,6 @@ async def create_booking(
     title: str | None = None,
     notes: str | None = None,
 ) -> Booking:
-
     # 1. Validate window BEFORE acquiring lock (read-only, safe outside lock)
     window = await get_matching_window(
         db,
