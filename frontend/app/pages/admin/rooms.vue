@@ -150,8 +150,6 @@ definePageMeta({ layout: 'admin', middleware: 'auth' })
 const auth = useAuthStore()
 const { get, post } = useApi()
 
-const INSTANCE_ID = 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
-
 interface Location { id: string; name: string }
 interface Room {
   id: string
@@ -244,7 +242,6 @@ async function saveRoom() {
     await post('/api/admin/rooms', {
       name: form.name.trim(),
       location_id: activeLocationId.value,
-      instance_id: INSTANCE_ID,
       capacity: form.capacity || null,
       floor: form.floor || null,
       address_detail: form.address_detail || null,

@@ -10,7 +10,6 @@ SMTP_PORT = int(os.environ.get("SMTP_PORT", 587))
 SMTP_USER = os.environ.get("SMTP_USER", "")
 SMTP_PASS = os.environ.get("SMTP_PASS", "")
 SMTP_FROM = os.environ.get("SMTP_FROM", "noreply@example.com")
-BASE_URL = os.environ.get("BASE_URL", "http://localhost:3000")
 
 template_env = Environment(
     autoescape=select_autoescape(["html"]),
@@ -40,8 +39,9 @@ async def send_email(to: str, subject: str, html: str):
     )
 
 
-async def send_magic_link(to: str, token: str):
-    url = f"{BASE_URL}/auth/callback?token={token}"
+async def send_magic_link(to: str, token: str, base_url: str):
+    """`base_url` is the tenant's own origin, so the link is redeemed on the same tenant."""
+    url = f"{base_url}/auth/callback?token={token}"
     template = template_env.get_template("magic_link.html")
     html = template.render(url=url)
     await send_email(to=to, subject="Din inloggningslänk", html=html)

@@ -19,11 +19,15 @@ docker run -d --name "$DB" --network "$NET" \
   -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=test postgres:16-alpine >/dev/null
 for _ in $(seq 1 30); do docker exec "$DB" pg_isready -U test -d test >/dev/null 2>&1 && break; sleep 1; done
 sleep 1
+# Second database on the same server: the control plane (ADR 0001).
+docker exec "$DB" createdb -U test control_test
 
 URL="postgresql+asyncpg://test:test@$DB:5432/test"
+CONTROL_URL="postgresql+asyncpg://test:test@$DB:5432/control_test"
 docker run --rm --network "$NET" \
   -v "$BACKEND:/src:ro" -v booking-pip-cache:/root/.cache/pip \
   -e TEST_DATABASE_URL="$URL" -e DATABASE_URL="$URL" \
+  -e TEST_CONTROL_DATABASE_URL="$CONTROL_URL" -e CONTROL_DATABASE_URL="$CONTROL_URL" \
   -e SECRET_KEY=ci-only-not-a-real-secret-0123456789abcdef \
   python:3.12-slim sh -c "
     set -e
@@ -32,6 +36,12 @@ docker run --rm --network "$NET" \
     echo '== ruff check';        ruff check .
     echo '== ruff format';       ruff format --check .
     echo '== pytest';            pytest -q -W ignore::DeprecationWarning -p no:cacheprovider $*
+    echo '== control plane: alembic upgrade + check + round-trip'
+    alembic -c alembic_control.ini upgrade head
+    alembic -c alembic_control.ini check
+    alembic -c alembic_control.ini downgrade base
+    alembic -c alembic_control.ini upgrade head
+    echo OK
     echo '== alembic upgrade';   alembic upgrade head >/dev/null 2>&1 && echo OK
     echo '== alembic check';     alembic check 2>&1 | tail -n 1
     echo '== migration round-trip'

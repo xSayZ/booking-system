@@ -9,6 +9,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY alembic.ini .
 COPY alembic ./alembic
+COPY alembic_control.ini .
+COPY alembic_control ./alembic_control
 COPY app ./app
 
 RUN useradd --create-home --uid 10001 app
