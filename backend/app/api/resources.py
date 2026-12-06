@@ -9,13 +9,12 @@ from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_role
 from app.models.resource import Resource
 from app.models.user import User
-from app.tenancy.resolver import ResolvedTenant, get_tenant
 
 router = APIRouter(tags=["resources"])
 
 
 class ResourceCreate(BaseModel):
-    # No instance_id: set server-side from the resolved tenant (extra fields are ignored).
+    # No instance_id: the tenant is the database (extra fields are ignored).
     name: str
     location_id: UUID
     category: str | None = None
@@ -28,7 +27,6 @@ class ResourceResponse(BaseModel):
     id: UUID
     name: str
     location_id: UUID
-    instance_id: UUID
     category: str | None
     pool_size: int
     booking_mode: str
@@ -80,11 +78,10 @@ async def get_resource(
 @router.post("/api/admin/resources", response_model=ResourceResponse)
 async def create_resource(
     payload: ResourceCreate,
-    tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    resource = Resource(**payload.model_dump(), instance_id=tenant.id)
+    resource = Resource(**payload.model_dump())
     db.add(resource)
     await db.commit()
     await db.refresh(resource)
@@ -94,11 +91,10 @@ async def create_resource(
 @router.post("/api/admin/resources/bulk", response_model=list[ResourceResponse])
 async def create_resources_bulk(
     payload: ResourceBulkCreate,
-    tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    resources = [Resource(**r.model_dump(), instance_id=tenant.id) for r in payload.resources]
+    resources = [Resource(**r.model_dump()) for r in payload.resources]
     db.add_all(resources)
     await db.commit()
     for resource in resources:

@@ -45,11 +45,10 @@ async def get_current_user(
     except ValueError:
         raise _invalid_token() from None
 
+    # `db` is the resolved tenant's own database, so a user found here is this tenant's.
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
-
-    # Defence in depth: the user row must also belong to the resolved tenant.
-    if not user or user.instance_id != tenant.id:
+    if not user:
         raise _invalid_token()
 
     return user
