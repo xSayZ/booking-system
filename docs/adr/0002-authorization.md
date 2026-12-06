@@ -1,0 +1,21 @@
+# ADR 0002: Role-based authorization
+
+**Status:** Accepted · **Date:** 2026-12-06
+
+## Context
+`User` has `is_admin` and `is_super_admin`, but no endpoint checks them. Several routes carry
+`TODO: permission check`.
+
+## Decision
+- Roles, from most to least privileged: `super_admin` (vendor, cross-tenant), `admin`
+  (tenant-wide), `user` (staff member). Location-scoped admins come later through
+  `accessible_location_ids`.
+- One dependency factory: `require_role("admin")` returns the user or raises 403. Routes
+  declare it explicitly, and `/api/admin/*` routers declare it at the router level
+  (`APIRouter(dependencies=[Depends(require_role("admin"))])`).
+- Ownership rules (e.g. "the owner or an admin may cancel") live in the domain layer
+  (`booking_engine`) and receive the user, so they can't be bypassed by another route.
+- A test enumerates `app.routes` and fails if any non-public route lacks an auth dependency.
+
+## Consequences
+Adding a route without a role becomes a CI failure, not a review comment.

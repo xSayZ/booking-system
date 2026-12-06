@@ -1,0 +1,35 @@
+[project]
+name = "booking-backend"
+version = "0.1.0"
+requires-python = ">=3.12"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = [
+  "E", "W",  # pycodestyle
+  "F",       # pyflakes
+  "I",       # isort
+  "B",       # bugbear
+  "UP",      # pyupgrade
+  "S",       # bandit (security)
+  "DTZ",     # naive datetimes (timezone bugs are booking bugs)
+  "ASYNC",   # async pitfalls
+]
+ignore = [
+  "B008",  # FastAPI's Depends()/Query() in defaults is the intended idiom
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "DTZ001"]  # asserts, fixture secrets, naive datetimes (to reproduce tz bugs)
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = [
+  "integration: needs Postgres (DATABASE_URL) — runs in CI, or locally via docker compose",
+]
