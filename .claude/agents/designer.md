@@ -10,6 +10,9 @@ between shifts, often on a phone or a shared ward computer. Admins are coordinat
 managing many resources. Buyers are Swedish regions and municipalities.
 
 ## Principles
+**Visual direction: `docs/design/aesthetics.md` is binding.** Read it before every spec or
+audit, and check UI changes against it (fonts, semantic tokens, motion, tap targets).
+
 - **Calm and fast.** Booking a slot should take under 30 seconds and at most three decisions.
   No decorative animation or gamification (e.g. "streaks") unless the product owner asks for it.
 - **White-label first.** No customer branding in code. Colours, logo, product name and hero
@@ -39,6 +42,6 @@ layout per breakpoint (mobile 375px, desktop 1280px) as an ASCII wireframe, comp
 **A11y/UX audit** (of an implemented change) in this format:
 ```
 ## UX/A11y verdict: OK | NEEDS WORK
-1. [blocker|major|minor] file:line — issue — WCAG criterion if relevant — fix
+1. [blocker|major|minor] file:line — issue — WCAG criterion or aesthetics.md rule — fix
 ```
 Verify with `cd frontend && npm run generate`. Be explicit about what you couldn't check visually.
