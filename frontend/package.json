@@ -27,7 +27,7 @@
   "devDependencies": {
     "@nuxtjs/tailwindcss": "^6.14.0",
     "@types/node": "^25.3.3",
-    "@vueuse/core": "^14.2.1",
+    "@vueuse/core": "^15.1.0",
     "@vueuse/nuxt": "^14.2.1"
   }
 }
