@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.dependencies import has_role
 from app.models.bookable_window import BookableWindow
 from app.models.booking import Booking
 from app.models.user import User
@@ -168,7 +169,7 @@ async def cancel_booking(
         raise HTTPException(status_code=400, detail="Booking is already cancelled")
 
     is_owner = booking.booked_by == cancelled_by.id
-    is_admin = False  # TODO: proper permission check
+    is_admin = has_role(cancelled_by, "admin")
 
     if not is_owner and not is_admin:
         raise HTTPException(status_code=403, detail="Not allowed to cancel this booking")
@@ -198,6 +199,10 @@ async def admin_modify_booking(
     new_title: str | None = None,
     new_notes: str | None = None,
 ) -> Booking:
+    # Defence in depth (ADR 0002): enforced here too, not only by the route.
+    if not has_role(admin, "admin"):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+
     result = await db.execute(select(Booking).where(Booking.id == booking_id))
     booking = result.scalar_one_or_none()
 

@@ -91,12 +91,15 @@ def make_tenant(db: AsyncSession):
 
 @pytest.fixture
 def make_user(db: AsyncSession):
-    async def _make(instance_id: uuid.UUID, *, is_admin: bool = False) -> User:
+    async def _make(
+        instance_id: uuid.UUID, *, is_admin: bool = False, is_super_admin: bool = False
+    ) -> User:
         user = User(
             instance_id=instance_id,
             email=f"{uuid.uuid4().hex[:8]}@example.org",
             name="Test User",
             is_admin=is_admin,
+            is_super_admin=is_super_admin,
         )
         db.add(user)
         await db.commit()
