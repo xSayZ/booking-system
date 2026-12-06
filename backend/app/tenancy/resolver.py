@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.tenancy.control_db import ControlSessionLocal
+from app.tenancy.credentials import TenantDatabase
 from app.tenancy.models import Tenant, TenantHostname
 
 CACHE_TTL_SECONDS = 60.0
@@ -33,6 +34,7 @@ class ResolvedTenant:
     id: uuid.UUID
     slug: str
     hostname: str
+    db: TenantDatabase  # where this tenant's data lives (used only by `get_db`)
 
 
 def normalize_host(raw: str | None) -> str | None:
@@ -109,14 +111,21 @@ class TenantResolver:
         async with self._session_factory() as session:
             row = (
                 await session.execute(
-                    select(Tenant.id, Tenant.slug)
+                    select(Tenant.id, Tenant.slug, Tenant.db_name, Tenant.db_role, Tenant.db_host)
                     .join(TenantHostname, TenantHostname.tenant_id == Tenant.id)
                     .where(TenantHostname.hostname == hostname, Tenant.status == "active")
                 )
             ).one_or_none()
         if row is None:
             return None
-        return ResolvedTenant(id=row.id, slug=row.slug, hostname=hostname)
+        return ResolvedTenant(
+            id=row.id,
+            slug=row.slug,
+            hostname=hostname,
+            db=TenantDatabase(
+                tenant_id=row.id, db_name=row.db_name, db_role=row.db_role, db_host=row.db_host
+            ),
+        )
 
 
 def _expiry(value: float | tuple[float, ResolvedTenant]) -> float:

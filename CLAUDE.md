@@ -40,7 +40,8 @@ check. Admins review bookings (`admin_status`: pending_review, acknowledged or f
 ## Hard rules
 1. Tenant = the database. It's resolved from the host, never from request input. Sessions come only
    from tenant-aware `get_db`, tokens are bound to the tenant, and Redis keys and jobs carry the
-   tenant ID (ADR 0001). (Until P0-2 lands, the code still uses a shared DB with `instance_id`.)
+   tenant ID (ADR 0001). Each tenant DB has its own role; engines come only from the registry
+   (`app/tenancy/registry.py`). There is no `instance_id`: never add a tenant column to tenant tables.
 2. Every endpoint has an explicit role requirement (ADR 0002).
 3. No personal data in logs. Datetimes are UTC and tz-aware.
 4. Migrations are reversible, including enum types, and come with every model change.
@@ -51,18 +52,25 @@ check. Admins review bookings (`admin_status`: pending_review, acknowledged or f
 ```bash
 # Dev stack: open http://demo.localhost:3000 (tenant = Host header; plain localhost → API 404s)
 cp infra/.env.example infra/.env && docker compose -f infra/docker-compose.dev.yml up
-# once per fresh DB: map demo.localhost to an existing instance_id in the control plane
+# once per fresh volume: register the demo tenant, then create its DB + role (tenant_demo)
+# and migrate it. The app connects as that role (password derived from TENANT_DB_MASTER_SECRET;
+# compose has a dev default). Seed data goes into tenant_demo, not the `booking` DB.
 docker compose -f infra/docker-compose.dev.yml exec backend \
-  python -m app.tenancy register --slug demo --host demo.localhost --instance-id <instance_id>
+  python -m app.tenancy register --slug demo --host demo.localhost --tenant-id <uuid>
+docker compose -f infra/docker-compose.dev.yml exec backend python -m app.tenancy provision --slug demo
+# migrate one tenant DB: alembic -x tenant=<slug> upgrade head  (bare `alembic` = `booking` DB)
+# volume from before P0-2b (demo data in `booking`): scripts/dev-split-demo-db.sh, once
 
 # Backend checks (same as CI)
 cd backend
 pip install -r requirements.txt -r requirements-dev.txt
 ruff check . && ruff format --check .
 pytest                                   # unit only
+# + integration. TEST_DATABASE_URL must be a superuser: the tests provision tenant_a_test and
+# tenant_b_test (own DB + role each) through it, and drop them afterwards.
 TEST_DATABASE_URL=postgresql+asyncpg://test:test@localhost:55432/test \
-TEST_CONTROL_DATABASE_URL=postgresql+asyncpg://test:test@localhost:55432/control_test pytest  # + integration
-alembic upgrade head && alembic check    # tenant schema matches models
+TEST_CONTROL_DATABASE_URL=postgresql+asyncpg://test:test@localhost:55432/control_test pytest
+alembic upgrade head && alembic check    # tenant schema matches models (DATABASE_URL)
 alembic -c alembic_control.ini upgrade head && alembic -c alembic_control.ini check  # control plane
 
 # Frontend checks (same as CI)

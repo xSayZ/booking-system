@@ -40,6 +40,12 @@ jobs:
       # Control plane (ADR 0001): a second database on the same server, created below.
       TEST_CONTROL_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/control_test
       CONTROL_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/control_test
+      # Tenant databases (ADR 0001): the tests provision tenant_a_test and tenant_b_test, each
+      # with its own role, through this admin URL; the migration job provisions `ci` below.
+      TENANT_ADMIN_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
+      TENANT_DB_HOST: localhost
+      TENANT_DB_PORT: "5432"
+      TENANT_DB_MASTER_SECRET: ci-only-tenant-db-master-secret-0123456789
       REDIS_URL: redis://localhost:6379
       SECRET_KEY: ci-only-not-a-real-secret-0123456789abcdef
     steps:
@@ -68,7 +74,20 @@ jobs:
           alembic -c alembic_control.ini downgrade base
           alembic -c alembic_control.ini upgrade head
 
-      - name: Migrations apply and match models
+      - name: Tenant DB migrations (provision, check, round-trip of the latest migration)
+        # Full round-trip from base is the known-red step below (P0-4). P0-2c turns this into
+        # `python -m app.tenancy migrate --all` over several tenants.
+        run: |
+          python -m app.tenancy register --slug ci --host ci.example.test \
+            --tenant-id 00000000-0000-4000-8000-0000000000c1 \
+            --db-name tenant_ci_test --db-role tenant_ci_test
+          python -m app.tenancy provision --slug ci
+          alembic -x tenant=ci check
+          alembic -x tenant=ci downgrade -1
+          alembic -x tenant=ci upgrade head
+          alembic -x tenant=ci check
+
+      - name: Migrations apply and match models (dev/default DB)
         run: |
           alembic upgrade head
           alembic check

@@ -24,10 +24,14 @@ docker exec "$DB" createdb -U test control_test
 
 URL="postgresql+asyncpg://test:test@$DB:5432/test"
 CONTROL_URL="postgresql+asyncpg://test:test@$DB:5432/control_test"
+# Tenant databases (ADR 0001): the tests provision tenant_a_test and tenant_b_test (each with
+# its own role) through the admin URL; the migration steps below provision one more, `ci`.
 docker run --rm --network "$NET" \
   -v "$BACKEND:/src:ro" -v booking-pip-cache:/root/.cache/pip \
   -e TEST_DATABASE_URL="$URL" -e DATABASE_URL="$URL" \
   -e TEST_CONTROL_DATABASE_URL="$CONTROL_URL" -e CONTROL_DATABASE_URL="$CONTROL_URL" \
+  -e TENANT_ADMIN_DATABASE_URL="$URL" -e TENANT_DB_HOST="$DB" -e TENANT_DB_PORT=5432 \
+  -e TENANT_DB_MASTER_SECRET=ci-only-tenant-db-master-secret-0123456789 \
   -e SECRET_KEY=ci-only-not-a-real-secret-0123456789abcdef \
   python:3.12-slim sh -c "
     set -e
@@ -41,6 +45,15 @@ docker run --rm --network "$NET" \
     alembic -c alembic_control.ini check
     alembic -c alembic_control.ini downgrade base
     alembic -c alembic_control.ini upgrade head
+    echo OK
+    echo '== tenant DB: provision, check, round-trip of the latest migration'
+    python -m app.tenancy register --slug ci --host ci.example.test --tenant-id 00000000-0000-4000-8000-0000000000c1 \
+      --db-name tenant_ci_test --db-role tenant_ci_test
+    python -m app.tenancy provision --slug ci
+    alembic -x tenant=ci check
+    alembic -x tenant=ci downgrade -1
+    alembic -x tenant=ci upgrade head
+    alembic -x tenant=ci check
     echo OK
     echo '== alembic upgrade';   alembic upgrade head >/dev/null 2>&1 && echo OK
     echo '== alembic check';     alembic check 2>&1 | tail -n 1
