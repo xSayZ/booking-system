@@ -3,7 +3,7 @@ uvicorn[standard]==0.30.6
 sqlalchemy[asyncio]==2.0.36
 asyncpg==0.30.0
 alembic==1.13.3
-redis[hiredis]==5.2.0
+redis[hiredis]==8.2.0
 celery==5.4.0
 pydantic[email]==2.9.2
 pydantic-settings==2.6.0
