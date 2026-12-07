@@ -21,13 +21,16 @@ tenant (slot A first, then B) with `host_for(tenant_id)` in the control plane, a
 """
 
 import os
+import secrets
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime, timedelta
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import NamedTuple
 
 import psycopg2
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Cookies
 from psycopg2 import sql
 from sqlalchemy import make_url
 from sqlalchemy.engine import URL
@@ -51,14 +54,15 @@ if TEST_CONTROL_DATABASE_URL:
     os.environ["CONTROL_ADMIN_DATABASE_URL"] = TEST_CONTROL_DATABASE_URL
 os.environ["CONTROL_APP_DB_ROLE"] = CONTROL_APP_ROLE
 os.environ["CONTROL_APP_DB_PASSWORD"] = CONTROL_APP_PASSWORD
-# Signs test tokens. CI sets its own; a bare `pytest` (APP_ENV defaults to production) needs one.
+# Keys the rate-limit hashes. CI sets its own; a bare `pytest` (APP_ENV defaults to production)
+# needs one.
 os.environ.setdefault("SECRET_KEY", "test-only-secret-key-0123456789abcdef")
 
 from app.api import auth as auth_api  # noqa: E402
 from app.api import bookings as bookings_api  # noqa: E402
+from app.core import rate_limit, sessions  # noqa: E402
 from app.core.config import get_settings  # noqa: E402
 from app.core.database import Base  # noqa: E402
-from app.core.security import create_access_token  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Location, User  # noqa: E402
 from app.tenancy.credentials import (  # noqa: E402
@@ -299,35 +303,66 @@ class _NullLock:
 
 
 class FakeRedis:
-    """The few Redis calls the app makes, in memory. Records lock keys for assertions."""
+    """The few Redis calls the app makes, in memory. Records lock keys and TTLs (seconds,
+    as last set; time doesn't pass, so keys never expire on their own)."""
 
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
+        self.ttls: dict[str, int] = {}
         self.lock_keys: list[str] = []
+        self.ttl_writes: list[str] = []  # keys whose TTL was set, in order
 
     async def setex(self, key: str, ttl: int, value: str) -> None:
         self.store[key] = value
+        self.ttls[key] = ttl
+        self.ttl_writes.append(key)
 
     async def get(self, key: str) -> str | None:
         return self.store.get(key)
 
     async def getdel(self, key: str) -> str | None:
+        self.ttls.pop(key, None)
         return self.store.pop(key, None)
 
     async def delete(self, *keys: str) -> int:
+        for k in keys:
+            self.ttls.pop(k, None)
         return sum(self.store.pop(k, None) is not None for k in keys)
+
+    async def incr(self, key: str) -> int:
+        self.store[key] = str(int(self.store.get(key, "0")) + 1)
+        return int(self.store[key])
+
+    async def ttl(self, key: str) -> int:
+        if key not in self.store:
+            return -2
+        return self.ttls.get(key, -1)
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        if key not in self.store:
+            return False
+        self.ttls[key] = seconds
+        self.ttl_writes.append(key)
+        return True
 
     def lock(self, key: str, timeout: float | None = None) -> _NullLock:
         self.lock_keys.append(key)
         return _NullLock()
 
 
+# The current test's FakeRedis, so `auth_header` can create sessions synchronously.
+_active_fake_redis: FakeRedis | None = None
+
+
 @pytest.fixture
-def fake_redis(monkeypatch) -> FakeRedis:
+def fake_redis(monkeypatch) -> Iterator[FakeRedis]:
+    global _active_fake_redis
     fake = FakeRedis()
-    monkeypatch.setattr(auth_api, "redis_client", fake)
-    monkeypatch.setattr(bookings_api, "redis_client", fake)
-    return fake
+    for module in (auth_api, bookings_api, sessions, rate_limit):
+        monkeypatch.setattr(module, "redis_client", fake)
+    _active_fake_redis = fake
+    yield fake
+    _active_fake_redis = None
 
 
 class SentLink(NamedTuple):
@@ -365,7 +400,16 @@ async def client(
 ) -> AsyncIterator[AsyncClient]:
     app.dependency_overrides[get_tenant_resolver] = lambda: resolver
     app.dependency_overrides[get_engine_registry] = lambda: registry
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+    # Like the frontend, the client sends the CSRF header (ADR 0003) on every request. CSRF
+    # tests remove it from `client.headers`. Its cookie jar accepts nothing, so a Set-Cookie
+    # never leaks into a later request: tests send the session cookie explicitly.
+    no_cookies = Cookies(CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])))
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers=CSRF_HEADERS,
+        cookies=no_cookies,
+    ) as c:
         yield c
     app.dependency_overrides.clear()
 
@@ -491,13 +535,26 @@ def make_user():
     return _make
 
 
-def token_for(user_id: uuid.UUID, tenant_id: uuid.UUID) -> str:
-    return create_access_token(user_id=user_id, tenant_id=tenant_id)
+CSRF_HEADERS = {"X-Requested-With": "XMLHttpRequest"}
+
+
+def session_for(user_id: uuid.UUID, tenant_id: uuid.UUID, *, age: timedelta = timedelta()) -> str:
+    """A session for `user_id` on `tenant_id`, created `age` ago, in the current test's
+    FakeRedis (needs the `fake_redis` fixture, which `client` pulls in). Returns its ID."""
+    if _active_fake_redis is None:
+        raise RuntimeError("session_for needs the fake_redis fixture")
+    session_id = secrets.token_urlsafe(32)
+    key = sessions.session_key(tenant_id, session_id)
+    _active_fake_redis.store[key] = sessions.session_value(user_id, datetime.now(UTC) - age)
+    _active_fake_redis.ttls[key] = sessions.SESSION_TTL_SECONDS
+    return session_id
+
+
+def session_cookie(session_id: str) -> str:
+    """A `Cookie` header value carrying the session (name as the current settings say)."""
+    return f"{get_settings().session_cookie_name}={session_id}"
 
 
 def auth_header(user: User, tenant: TenantFixture) -> dict[str, str]:
-    """Headers for a request as `user` on `tenant`'s host (token + Host)."""
-    return {
-        "Authorization": f"Bearer {token_for(user.id, tenant.id)}",
-        "Host": tenant.host,
-    }
+    """Headers for a request as `user` on `tenant`'s host (session cookie + Host)."""
+    return {"Cookie": session_cookie(session_for(user.id, tenant.id)), "Host": tenant.host}

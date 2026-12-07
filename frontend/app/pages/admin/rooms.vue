@@ -204,7 +204,7 @@ async function loadRooms() {
 watch(activeLocationId, loadRooms)
 
 onMounted(async () => {
-  if (!auth.token) return
+  if (!auth.isAuthenticated) return
   await loadLocations()
   await loadRooms()
 })

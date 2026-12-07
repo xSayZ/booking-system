@@ -1,1 +1,7 @@
-{ }
+{
+  "auth": {
+    "signOut": "Logga ut",
+    "signingOut": "Loggar ut …",
+    "tooManyAttempts": "För många inloggningsförsök. Vänta en stund och försök sedan igen."
+  }
+}

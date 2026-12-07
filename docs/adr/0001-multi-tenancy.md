@@ -31,6 +31,8 @@ which tenants exist.
 2. **Auth is bound to the tenant.** Users live in their tenant's database. Tokens carry a
    `tid` claim, and a token whose `tid` doesn't match the resolved host is rejected (401).
    Magic-link and lock keys in Redis are prefixed `t:<tenant_id>:`.
+   *(P0-7, ADR 0003: user sessions are no longer JWTs but Redis sessions under
+   `t:<tenant_id>:session:`, looked up with the resolved tenant; same 401 on another host.)*
 3. **Sessions come from the tenant.** `get_db` yields a session from the tenant's engine. No code
    path can obtain a session without a resolved tenant. Requests without a tenant (health,
    control-plane admin) use separate dependencies.

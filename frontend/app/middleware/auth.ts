@@ -1,8 +1,8 @@
 export default defineNuxtRouteMiddleware(() => {
+  // The auth plugin has already asked the server who is signed in (session cookie).
   const auth = useAuthStore()
-  auth.loadFromStorage()
 
-  if (!auth.token) {
+  if (!auth.isAuthenticated) {
     return navigateTo('/')
   }
 })

@@ -8,6 +8,11 @@ router = APIRouter(prefix="/api/users", tags=["users"])
 
 @router.get("/me")
 async def get_me(current_user: User = Depends(get_current_user)):
+    return user_profile(current_user)
+
+
+def user_profile(current_user: User) -> dict:
+    """The signed-in user as the frontend sees it (`/me` and the magic-link exchange)."""
     return {
         "id": str(current_user.id),
         "email": current_user.email,

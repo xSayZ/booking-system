@@ -77,7 +77,7 @@
               @input="errors.password = false"
               @keydown.enter="nextStep"
             />
-            <p v-if="errors.password" class="text-[0.78rem] text-[#D94F4F] mt-1.5">Lösenordet måste vara minst 8 tecken.</p>
+            <p v-if="errors.password" class="text-[0.78rem] text-[#B42318] mt-1.5">Lösenordet måste vara minst 8 tecken.</p>
           </div>
 
           <button class="btn-primary" @click="nextStep">Fortsätt</button>
@@ -244,7 +244,7 @@ async function submitForm() {
 }
 .input-field::placeholder { color: #bbb; }
 .input-error {
-  @apply border-[#D94F4F] shadow-[0_0_0_3px_rgba(217,79,79,0.1)];
+  @apply border-[#B42318] shadow-[0_0_0_3px_rgba(180,35,24,0.1)];
 }
 .select-field {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23999' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");

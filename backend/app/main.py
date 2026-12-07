@@ -14,6 +14,7 @@ from app.api.rooms import router as rooms_router
 from app.api.users import router as users_router
 from app.api.windows import router as windows_router
 from app.core.config import Settings, assert_safe_to_start, get_settings
+from app.core.csrf import CSRF_HEADER, CSRFHeaderMiddleware
 from app.tenancy.control_db import assert_control_role_is_read_only
 from app.tenancy.registry import dispose_engine_registry, get_engine_registry
 
@@ -38,7 +39,7 @@ def configure_cors(app: FastAPI, settings: Settings) -> None:
             allow_origins=origins,
             allow_credentials=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-            allow_headers=["Authorization", "Content-Type"],
+            allow_headers=["Content-Type", CSRF_HEADER],
         )
 
 
@@ -56,6 +57,9 @@ app = FastAPI(
 # By default no CORS: the browser reaches the API same-origin via the tenant's host (`/api` is
 # proxied by the Nuxt dev server / nginx with the original Host header). See ADR 0001.
 # CORS_ORIGINS opts specific origins in (never `*`: requests carry credentials).
+# Unsafe methods need the X-Requested-With header (CSRF, ADR 0003). Added before CORS, so
+# CORS is the outer layer and answers preflights (OPTIONS is a safe method anyway).
+app.add_middleware(CSRFHeaderMiddleware)
 configure_cors(app, get_settings())
 
 app.include_router(auth_router)

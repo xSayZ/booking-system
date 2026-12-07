@@ -51,11 +51,12 @@
             placeholder="Ditt lösenord"
             autocomplete="current-password"
             class="w-full px-[14px] py-3 text-base font-sans border-[1.5px] border-border rounded-[8px] bg-surface text-[#1C1C1C] outline-none transition-all duration-200 focus:border-rjl-red focus:shadow-[0_0_0_3px_rgba(200,16,46,0.07)] focus:bg-white"
-            :class="{ 'border-[#D94F4F] shadow-[0_0_0_3px_rgba(217,79,79,0.1)]': passwordError }"
+            :class="{ 'border-[#B42318] shadow-[0_0_0_3px_rgba(180,35,24,0.1)]': passwordError }"
+            :aria-describedby="passwordError ? 'password-error' : undefined"
             @keydown.enter="loginWithPassword"
             @input="passwordError = false"
           />
-          <p v-if="passwordError" class="text-[0.78rem] text-[#D94F4F] mt-1.5">Fel lösenord. Försök igen.</p>
+          <p v-if="passwordError" id="password-error" class="text-[0.78rem] text-[#B42318] mt-1.5">Fel lösenord. Försök igen.</p>
         </div>
         <button
           class="w-full py-[13px] text-base font-semibold font-sans text-white bg-rjl-red border-none rounded-[8px] cursor-pointer transition-all duration-150 mt-1 hover:bg-rjl-red-dark active:scale-[0.985]"
@@ -72,7 +73,7 @@
       <!-- Default: magic link form -->
       <div v-else>
         <div class="text-center mb-7">
-          <h1 class="font-serif text-[1.7rem] font-bold tracking-[-0.02em] mb-2.5 leading-[1.25]">Välkommen till Metodikum</h1>
+          <h1 ref="heading" tabindex="-1" class="font-serif text-[1.7rem] font-bold tracking-[-0.02em] mb-2.5 leading-[1.25]">Välkommen till Metodikum</h1>
           <p class="text-[0.95rem] leading-[1.6] text-[#555] max-w-[380px] mx-auto">Logga in för att boka lokaler och utrustning för simuleringsträning, färdighetsträning och utbildning.</p>
         </div>
 
@@ -86,10 +87,12 @@
             autocomplete="email"
             spellcheck="false"
             class="w-full px-[14px] py-3 text-base font-sans border-[1.5px] border-border rounded-[8px] bg-surface text-[#1C1C1C] outline-none transition-all duration-200 focus:border-rjl-red focus:shadow-[0_0_0_3px_rgba(200,16,46,0.07)] focus:bg-white placeholder:text-[#bbb]"
-            :class="{ 'border-[#D94F4F] shadow-[0_0_0_3px_rgba(217,79,79,0.1)]': emailError }"
+            :class="{ 'border-[#B42318] shadow-[0_0_0_3px_rgba(180,35,24,0.1)]': emailError }"
+            :aria-describedby="rateLimited ? 'email-rate-limited' : undefined"
             @keydown.enter="sendMagicLink"
             @input="emailError = false"
           />
+          <p v-if="rateLimited" id="email-rate-limited" role="alert" class="text-[0.78rem] text-[#B42318] mt-1.5">{{ t('auth.tooManyAttempts') }}</p>
         </div>
 
         <button
@@ -144,6 +147,13 @@ const password = ref('')
 const loading = ref(false)
 const emailError = ref(false)
 const passwordError = ref(false)
+const rateLimited = ref(false)
+const { t } = useI18n()
+const heading = ref<HTMLHeadingElement | null>(null)
+
+// After a route change (e.g. signing out) focus stays on <body>: move it to the page
+// heading so screen reader users hear where they are (spec P0-7-sign-out).
+onMounted(() => heading.value?.focus())
 
 async function sendMagicLink() {
   const val = email.value.trim()
@@ -152,18 +162,20 @@ async function sendMagicLink() {
     return
   }
   loading.value = true
+  rateLimited.value = false
   try {
-    await $fetch('/api/auth/magic-link', {
-      baseURL: useRuntimeConfig().public.apiBase,
-      method: 'POST',
-      body: { email: val }
-    })
-  } catch {
-    // Always show success — don't reveal if email exists
+    await useApi().post('/api/auth/magic-link', { email: val }, { redirectOn401: false })
+  } catch (error) {
+    // Too many requests (per address or per network): say so, and let them retry later.
+    if ((error as { response?: { status?: number } }).response?.status === 429) {
+      rateLimited.value = true
+      return
+    }
+    // Any other error: still show success, so the page never reveals if an address exists.
   } finally {
-    state.value = 'success'
     loading.value = false
   }
+  state.value = 'success'
 }
 
 async function loginWithPassword() {
@@ -184,6 +196,7 @@ function resetState() {
   password.value = ''
   passwordError.value = false
   emailError.value = false
+  rateLimited.value = false
 }
 </script>
 

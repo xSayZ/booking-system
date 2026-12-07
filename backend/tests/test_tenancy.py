@@ -1,14 +1,12 @@
-"""P0-2a/b: control plane, tenant resolution from the Host header, tokens bound to the
+"""P0-2a/b: control plane, tenant resolution from the Host header, sessions bound to the
 tenant, and one database per tenant (ADR 0001 §1–3)."""
 
 import uuid
 from datetime import UTC, datetime, time, timedelta
 
-import jwt
 import pytest
 from sqlalchemy import select
 
-from app.core import security
 from app.core.config import get_settings
 from app.models import BookableWindow, Booking, Location, Resource, Room
 from app.tenancy.credentials import TenantDatabase
@@ -19,7 +17,7 @@ from app.tenancy.resolver import (
     normalize_host,
     public_base_url,
 )
-from tests.conftest import auth_header, token_for
+from tests.conftest import auth_header, session_cookie, session_for
 
 integration = pytest.mark.integration
 
@@ -115,69 +113,6 @@ async def test_unknown_host_flood_does_not_evict_known_tenants():
     assert resolver.lookups.count("a.example") == 1  # still served from the hit cache
 
 
-def test_access_token_carries_only_ids():
-    user_id, tenant_id = uuid.uuid4(), uuid.uuid4()
-    token = security.create_access_token(user_id=user_id, tenant_id=tenant_id)
-    claims = jwt.decode(token, options={"verify_signature": False})
-    assert set(claims) == {"user_id", "tid", "exp"}
-    assert claims["tid"] == str(tenant_id)
-
-
-# P0-3: python-jose → PyJWT. Token behaviour must stay identical.
-
-
-def test_access_token_round_trips_and_expires_after_seven_days():
-    user_id, tenant_id = uuid.uuid4(), uuid.uuid4()
-    before = datetime.now(UTC)
-    claims = security.decode_access_token(
-        security.create_access_token(user_id=user_id, tenant_id=tenant_id)
-    )
-    assert claims is not None
-    assert claims["user_id"] == str(user_id)
-    assert claims["tid"] == str(tenant_id)
-    expected = before + timedelta(minutes=security.ACCESS_TOKEN_EXPIRE_MINUTES)
-    assert abs(claims["exp"] - expected.timestamp()) < 5
-
-
-def _sign(claims: dict, key: str | None = None, algorithm: str | None = None) -> str:
-    key = key or get_settings().jwt_secret
-    return jwt.encode(claims, key, algorithm=algorithm or security.ALGORITHM)
-
-
-def test_expired_access_token_is_rejected():
-    claims = {"user_id": str(uuid.uuid4()), "tid": str(uuid.uuid4())}
-    expired = _sign({**claims, "exp": datetime.now(UTC) - timedelta(seconds=1)})
-    assert security.decode_access_token(expired) is None
-
-
-def _tamper_signature(token: str) -> str:
-    header, payload, signature = token.split(".")
-    first = "A" if signature[0] != "A" else "B"  # the first char carries 6 full bits
-    return f"{header}.{payload}.{first}{signature[1:]}"
-
-
-@pytest.mark.parametrize(
-    "forge",
-    [
-        pytest.param(
-            lambda c: _sign(c, key="wrong-secret-key-0123456789abcdef"),  # gitleaks:allow
-            id="wrong-key",
-        ),
-        pytest.param(lambda c: _sign(c, algorithm="HS512"), id="other-alg"),
-        pytest.param(lambda c: jwt.encode(c, None, algorithm="none"), id="alg-none"),
-        pytest.param(lambda c: _tamper_signature(_sign(c)), id="tampered-signature"),
-        pytest.param(lambda c: "not-a-jwt", id="garbage"),
-    ],
-)
-def test_forged_or_malformed_access_token_is_rejected(forge):
-    claims = {
-        "user_id": str(uuid.uuid4()),
-        "tid": str(uuid.uuid4()),
-        "exp": datetime.now(UTC) + timedelta(hours=1),
-    }
-    assert security.decode_access_token(forge(claims)) is None
-
-
 def test_public_base_url_uses_resolved_host_and_configured_scheme_port(monkeypatch):
     tenant = _resolved("demo", "demo.localhost")
     monkeypatch.setenv("BASE_URL", "http://localhost:3000")
@@ -247,11 +182,13 @@ async def test_host_is_case_and_port_insensitive(client, make_tenant, make_user)
     assert r.json()["id"] == str(user.id)
 
 
-# --------------------------------------------------------------------------- tokens
+# --------------------------------------------------------------------------- sessions
 
 
 @integration
-async def test_token_for_tenant_a_on_tenant_b_host_is_401(client, make_tenant, make_user, registry):
+async def test_session_for_tenant_a_on_tenant_b_host_is_401(
+    client, make_tenant, make_user, registry
+):
     tenant_a = await make_tenant("A")
     tenant_b = await make_tenant("B")
     user_a = await make_user(tenant_a)
@@ -265,33 +202,18 @@ async def test_token_for_tenant_a_on_tenant_b_host_is_401(client, make_tenant, m
 
 
 @integration
-async def test_token_whose_user_is_not_in_the_tenant_is_401(client, make_tenant, make_user):
+async def test_session_whose_user_is_not_in_the_tenant_is_401(client, make_tenant, make_user):
     tenant_a = await make_tenant("A")
     tenant_b = await make_tenant("B")
     user_a = await make_user(tenant_a)
 
-    # tid matches the host, but the user only exists in A's database.
+    # A session under B's prefix, but the user only exists in A's database.
     headers = {
-        "Authorization": f"Bearer {token_for(user_a.id, tenant_b.id)}",
+        "Cookie": session_cookie(session_for(user_a.id, tenant_b.id)),
         "Host": tenant_b.host,
     }
     r = await client.get("/api/users/me", headers=headers)
 
-    assert r.status_code == 401
-
-
-@integration
-async def test_legacy_token_without_tid_is_401(client, make_tenant, make_user):
-    tenant = await make_tenant()
-    user = await make_user(tenant)
-    legacy = jwt.encode(
-        {"user_id": str(user.id), "exp": datetime.now(UTC) + timedelta(hours=1)},
-        get_settings().jwt_secret,
-        algorithm=security.ALGORITHM,
-    )
-    r = await client.get(
-        "/api/users/me", headers={"Authorization": f"Bearer {legacy}", "Host": tenant.host}
-    )
     assert r.status_code == 401
 
 
@@ -302,7 +224,7 @@ async def test_x_forwarded_host_is_ignored(client, make_tenant, make_user, outbo
     user_a = await make_user(tenant_a)
     user_b = await make_user(tenant_b)
 
-    # A's token on A's host, with a forwarded host pointing at B: still A.
+    # A's session on A's host, with a forwarded host pointing at B: still A.
     r = await client.get(
         "/api/users/me",
         headers={**auth_header(user_a, tenant_a), "X-Forwarded-Host": tenant_b.host},
@@ -310,11 +232,11 @@ async def test_x_forwarded_host_is_ignored(client, make_tenant, make_user, outbo
     assert r.status_code == 200
     assert r.json()["id"] == str(user_a.id)
 
-    # B's token can't get in through A's host by claiming B in X-Forwarded-Host.
+    # B's session can't get in through A's host by claiming B in X-Forwarded-Host.
     r = await client.get(
         "/api/users/me",
         headers={
-            "Authorization": auth_header(user_b, tenant_b)["Authorization"],
+            "Cookie": auth_header(user_b, tenant_b)["Cookie"],
             "Host": tenant_a.host,
             "X-Forwarded-Host": tenant_b.host,
         },
@@ -334,6 +256,16 @@ async def test_x_forwarded_host_is_ignored(client, make_tenant, make_user, outbo
 # --------------------------------------------------------------------------- magic link
 
 
+async def _exchange(client, tenant, token: str):
+    return await client.post(
+        "/api/auth/magic-link/exchange", headers={"Host": tenant.host}, json={"token": token}
+    )
+
+
+def _magic_keys(fake_redis) -> list[str]:
+    return [k for k in fake_redis.store if ":magic:" in k]
+
+
 @integration
 async def test_magic_link_from_a_cannot_be_redeemed_on_b(
     client, make_tenant, make_user, fake_redis, outbox
@@ -349,24 +281,25 @@ async def test_magic_link_from_a_cannot_be_redeemed_on_b(
     [link] = outbox
     assert link.to == user_a.email
     assert link.base_url.split("://", 1)[1].split(":")[0] == tenant_a.host
-    assert list(fake_redis.store) == [f"t:{tenant_a.id}:magic:{link.token}"]
+    assert _magic_keys(fake_redis) == [f"t:{tenant_a.id}:magic:{link.token}"]
 
-    r = await client.get(f"/api/auth/magic-link/{link.token}", headers={"Host": tenant_b.host})
+    r = await _exchange(client, tenant_b, link.token)
     assert r.status_code == 400
+    assert "set-cookie" not in r.headers
 
     # The failed attempt on B didn't consume it; on A it works exactly once.
-    r = await client.get(f"/api/auth/magic-link/{link.token}", headers={"Host": tenant_a.host})
+    r = await _exchange(client, tenant_a, link.token)
     assert r.status_code == 200
-    access = r.json()["access_token"]
-    assert jwt.decode(access, options={"verify_signature": False})["tid"] == str(tenant_a.id)
+    assert r.json()["id"] == str(user_a.id)
+    cookie = r.headers["set-cookie"].split(";", 1)[0]
+    [session_key] = [k for k in fake_redis.store if ":session:" in k]
+    assert session_key.startswith(f"t:{tenant_a.id}:session:")
 
-    me = await client.get(
-        "/api/users/me", headers={"Authorization": f"Bearer {access}", "Host": tenant_a.host}
-    )
+    me = await client.get("/api/users/me", headers={"Cookie": cookie, "Host": tenant_a.host})
     assert me.status_code == 200
     assert me.json()["id"] == str(user_a.id)
 
-    r = await client.get(f"/api/auth/magic-link/{link.token}", headers={"Host": tenant_a.host})
+    r = await _exchange(client, tenant_a, link.token)
     assert r.status_code == 400
 
 
@@ -387,9 +320,10 @@ async def test_same_email_in_two_tenants_gets_only_this_hosts_link(
 
     assert r.status_code == 200
     assert len(outbox) == 1
-    [(key, value)] = fake_redis.store.items()
+    [key] = _magic_keys(fake_redis)
     assert key.startswith(f"t:{tenant_a.id}:magic:")
-    assert value == str(user_a.id)
+    assert fake_redis.store[key] == str(user_a.id)
+    assert all(k.startswith(f"t:{tenant_a.id}:") for k in fake_redis.store)
 
 
 # --------------------------------------------------------------------------- instance_id

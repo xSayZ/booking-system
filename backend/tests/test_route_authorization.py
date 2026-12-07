@@ -24,7 +24,7 @@ PUBLIC_API_ROUTES = frozenset(
     {
         ("GET", "/api/health"),
         ("POST", "/api/auth/magic-link"),  # request a login link
-        ("GET", "/api/auth/magic-link/{token}"),  # exchange a link token for a JWT
+        ("POST", "/api/auth/magic-link/exchange"),  # exchange a link token for a session cookie
     }
 )
 # Plain Starlette routes FastAPI adds for the API docs (GET/HEAD only, no handlers of ours).
