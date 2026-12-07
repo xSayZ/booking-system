@@ -476,7 +476,7 @@ async def test_b_ids_are_not_found_on_a(client, make_tenant, make_user):
         assert r.status_code == 404, path
 
     # Locations and windows have no read-by-ID route: B's location lists nothing on A,
-    # B's room has no windows on A (all days grey), and A's lists don't include B's rows.
+    # B's room's calendar is a 404 on A (P0-10), and A's lists don't include B's rows.
     loc_b = tenant_b.location.id
     assert (await client.get(f"/api/rooms?location_id={loc_b}", headers=h)).json() == []
     assert (await client.get(f"/api/resources?location_id={loc_b}", headers=h)).json() == []
@@ -490,8 +490,7 @@ async def test_b_ids_are_not_found_on_a(client, make_tenant, make_user):
             "month": start.month,
         },
     )
-    assert r.status_code == 200
-    assert set(r.json().values()) == {"grey"}
+    assert r.status_code == 404
     locations = (await client.get("/api/locations", headers=h)).json()
     assert [loc["id"] for loc in locations] == [str(tenant_a.location.id)]
     assert (await client.get("/api/admin/bookings", headers=h)).json() == []

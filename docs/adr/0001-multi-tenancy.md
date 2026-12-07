@@ -107,7 +107,9 @@ which tenants exist.
   and `public` schema (so migrations run as the tenant role), and `CONNECT`/`TEMPORARY` are
   revoked from `PUBLIC` on each tenant DB and on the cluster's non-tenant DBs (`postgres`,
   the admin DB, the control plane). A test asserts that A's role can connect to none of
-  B's DB, the control plane, `postgres` or the admin DB. Note: the `pg_database` catalog is
+  B's DB, the control plane, `postgres` or the admin DB. As DB owner the tenant role can
+  create *trusted* extensions in migrations (`btree_gist`, P0-10, ADR 0005); untrusted ones
+  would need a provisioning step as the admin. Note: the `pg_database` catalog is
   still readable by every role on the cluster, so a tenant role that can run SQL can list
   all database names (`tenant_<slug>`, i.e. customer names). Use opaque `db_name`s or a
   dedicated cluster if that matters for a customer.

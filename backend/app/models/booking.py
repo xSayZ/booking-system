@@ -1,9 +1,13 @@
 import uuid
 
-from sqlalchemy import Column, DateTime, Enum, ForeignKey, String
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Column, DateTime, Enum, ForeignKey, String, func
+from sqlalchemy.dialects.postgresql import UUID, ExcludeConstraint
 
 from app.core.database import Base
+
+# No two confirmed bookings of one entity may overlap (P0-10, ADR 0005). Created by tenant
+# migration 0002_booking_overlap_guard; the booking engine maps a violation to 409.
+BOOKING_OVERLAP_CONSTRAINT = "bookings_confirmed_no_overlap"
 
 
 class Booking(Base):
@@ -32,3 +36,15 @@ class Booking(Base):
     override_reason = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False)
     updated_at = Column(DateTime(timezone=True), nullable=True)
+
+    # The Column objects above, so the constraint is bound to this table's columns.
+    __table_args__ = (
+        ExcludeConstraint(
+            (entity_type, "="),
+            (entity_id, "="),
+            (func.tstzrange(start_time, end_time), "&&"),
+            name=BOOKING_OVERLAP_CONSTRAINT,
+            using="gist",
+            where=status == "confirmed",
+        ),
+    )

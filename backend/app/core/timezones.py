@@ -47,24 +47,49 @@ def as_utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
+def local_to_utc(day: date, wall: time, tz: tzinfo) -> datetime:
+    """The aware UTC instant of wall-clock `wall` on local `day` in `tz`.
+
+    A time repeated in autumn resolves with `fold=0`, i.e. its first occurrence (the offset
+    in force before the change). A time skipped in spring (e.g. 02:30 in Stockholm on the
+    last Sunday of March) doesn't exist and is **clipped to the transition instant** (01:00Z
+    there, which is 02:00 before and 03:00 after the change): a window that starts or ends in
+    the gap is cut back to the part of it that exists that day, never shifted (P0-10).
+    """
+    naive = datetime.combine(day, wall)
+    before = naive.replace(tzinfo=tz).astimezone(UTC)  # fold=0: offset before the change
+    if before.astimezone(tz).replace(tzinfo=None) == naive:
+        return before
+    # In a gap: fold=1 (the offset after the change) gives an instant before the transition,
+    # fold=0 one after it. Find the first second with the later offset.
+    after = naive.replace(tzinfo=tz, fold=1).astimezone(UTC)
+    lo, hi = min(before, after), max(before, after)
+    new_offset = hi.astimezone(tz).utcoffset()
+    low, high = 0, int((hi - lo).total_seconds())  # offset at lo + low is the old one
+    while high - low > 1:
+        mid = (low + high) // 2
+        if (lo + timedelta(seconds=mid)).astimezone(tz).utcoffset() == new_offset:
+            high = mid
+        else:
+            low = mid
+    return lo + timedelta(seconds=high)
+
+
 def slot_utc(day: date, start: time, end: time, tz: tzinfo) -> tuple[datetime, datetime]:
     """The aware UTC (start, end) of a window's wall-clock `start`–`end` on local `day` in `tz`.
 
-    Across a DST change the UTC offset (and so the UTC time) differs from day to day. A local
-    time that doesn't exist (skipped in spring) or exists twice (repeated in autumn) resolves
-    with `fold=0`, i.e. using the offset in force before the change.
+    Across a DST change the UTC offset (and so the UTC time) differs from day to day. Times
+    that are repeated or skipped that day resolve as in `local_to_utc`; a window entirely
+    inside the spring-forward gap becomes empty.
     """
-    return (
-        datetime.combine(day, start, tzinfo=tz).astimezone(UTC),
-        datetime.combine(day, end, tzinfo=tz).astimezone(UTC),
-    )
+    return local_to_utc(day, start, tz), local_to_utc(day, end, tz)
 
 
 def local_days_utc(first: date, last: date, tz: tzinfo) -> tuple[datetime, datetime]:
     """Aware UTC [start, end) covering local days `first`..`last` (inclusive) in `tz`."""
     return (
-        datetime.combine(first, time.min, tzinfo=tz).astimezone(UTC),
-        datetime.combine(last + timedelta(days=1), time.min, tzinfo=tz).astimezone(UTC),
+        local_to_utc(first, time.min, tz),
+        local_to_utc(last + timedelta(days=1), time.min, tz),
     )
 
 

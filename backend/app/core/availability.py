@@ -37,6 +37,8 @@ def bookable_slot(
 
     That happens for a window inside the spring-forward gap (02:00–03:00 Stockholm on the
     last Sunday of March becomes 01:00Z–01:00Z) and for overnight windows (not supported).
+    A window only partly inside the gap is clipped to its existing part (`local_to_utc`):
+    02:30–04:00 that day is 03:00–04:00 local, 01:00Z–02:00Z.
     Such a slot must never be bookable: the overlap check can't see a zero-length range.
     """
     start, end = slot_utc(day, window.start_time, window.end_time, tz)
