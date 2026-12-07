@@ -137,8 +137,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
 
       - name: Typecheck
-        continue-on-error: true # P0-8
-        run: npm i --no-save vue-tsc typescript && npx nuxi typecheck
+        run: npx nuxi typecheck
       - name: Build
         run: npm run generate
       - name: Dependency audit

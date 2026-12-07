@@ -76,14 +76,23 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
   }
 
-  async function logout() {
+  /**
+   * End the session. Clears locally only once the server confirms it (2xx) or says there is
+   * no session any more (401). On a 5xx or network error the server session may still be
+   * alive, so the user stays signed in here and the caller shows an error with a retry
+   * (a shared ward computer must not look signed out while it isn't). Returns success.
+   */
+  async function logout(): Promise<boolean> {
     try {
       await useApi().post('/api/auth/logout', {}, { redirectOn401: false })
-    } catch {
-      // Already signed out on the server (401) or unreachable: clear locally regardless.
+    } catch (error) {
+      if ((error as { response?: { status?: number } }).response?.status !== 401) {
+        return false
+      }
     }
     clearSession()
     await navigateTo('/')
+    return true
   }
 
   return {

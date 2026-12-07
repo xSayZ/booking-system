@@ -11,7 +11,7 @@
         </div>
         <h3 class="font-serif text-[1.25rem] mb-2">Konto skapat!</h3>
         <p class="text-[0.92rem] text-[#555] leading-[1.6]">
-          Välkommen, <span class="font-semibold text-[#1C1C1C]">{{ form.firstName }}</span>.<br>
+          Välkommen, <span class="font-semibold text-[#1C1C1C]">{{ firstName }}</span>.<br>
           Ditt konto är redo att användas.
         </p>
         <NuxtLink
@@ -49,7 +49,7 @@
               class="input-field"
               :class="{ 'input-error': errors.name }"
               @input="errors.name = false"
-              @keydown.enter="$refs.passwordInput?.focus()"
+              @keydown.enter="passwordInput?.focus()"
             />
           </div>
 
@@ -172,6 +172,7 @@
 definePageMeta({ layout: 'auth' })
 
 const route = useRoute()
+const passwordInput = ref<HTMLInputElement | null>(null)
 const step = ref(1)
 const success = ref(false)
 const loading = ref(false)
@@ -213,24 +214,21 @@ async function submitForm() {
 
   loading.value = true
   try {
-    await $fetch('/api/auth/register', {
-      baseURL: useRuntimeConfig().public.apiBase,
-      method: 'POST',
-      body: {
-        name: form.name,
-        email: form.email,
-        password: form.password || undefined,
-        verksamhet: form.verksamhet,
-        department: form.department,
-        location: form.location,
-        role: form.role || undefined,
-        phone: form.phone || undefined,
-      }
-    })
+    // No backend endpoint exists yet (this page goes with the password UI in P0-9). Go
+    // through useApi so the call at least carries the CSRF header and same-origin cookie.
+    await useApi().post('/api/auth/register', {
+      name: form.name,
+      email: form.email,
+      password: form.password || undefined,
+      verksamhet: form.verksamhet,
+      department: form.department,
+      location: form.location,
+      role: form.role || undefined,
+      phone: form.phone || undefined,
+    }, { redirectOn401: false })
     success.value = true
-  } catch (e) {
-    // Handle errors — expand when API is wired
-    console.error(e)
+  } catch {
+    // Not logged: the error could echo the submitted name, e-mail or phone number.
   } finally {
     loading.value = false
   }

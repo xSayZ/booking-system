@@ -184,7 +184,8 @@ async function loadLocations() {
   try {
     const data = await get<Location[]>('/api/locations')
     locations.value = data
-    if (data.length > 0) activeLocationId.value = data[0].id
+    const first = data[0]
+    if (first) activeLocationId.value = first.id
   } catch (e) {
     console.error('Failed to load locations', e)
   }

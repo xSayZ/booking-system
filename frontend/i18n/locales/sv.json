@@ -2,6 +2,24 @@
   "auth": {
     "signOut": "Logga ut",
     "signingOut": "Loggar ut …",
+    "signOutFailed": "Utloggningen misslyckades och du är fortfarande inloggad. Försök igen.",
     "tooManyAttempts": "För många inloggningsförsök. Vänta en stund och försök sedan igen."
+  },
+  "dashboard": {
+    "greeting": "Hej, {name}!",
+    "greetingNoName": "Hej!",
+    "adminPanel": "Adminpanel",
+    "upcoming": {
+      "title": "Kommande bokningar",
+      "loading": "Hämtar dina bokningar …",
+      "empty": "Du har inga kommande bokningar.",
+      "error": "Det gick inte att hämta dina bokningar.",
+      "retry": "Försök igen",
+      "showing": "Visar {shown} av {total} kommande bokningar."
+    },
+    "type": {
+      "room": "Lokal",
+      "resource": "Utrustning"
+    }
   }
 }

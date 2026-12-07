@@ -27,7 +27,7 @@ step adds friction on shared machines, which is the opposite of what we want.
 | Idle | Button shows "Logga ut". |
 | Pending | `disabled` + `aria-busy="true"`, label "Loggar ut …". No spinner animation. |
 | Success | Navigate to `/`. Focus moves to the page `<h1>` (see Focus). |
-| Error (network/401) | Same as success. The store already clears locally and redirects. Show no error: the user is signed out on this device either way. |
+| Error | *Amended in P0-8 (supersedes "clears the store whether the call succeeds or fails" in step 4):* **401** is treated as success (clear locally, go to `/`). **5xx or network error**: stay signed in and on the page, re-enable the button (it is the retry), and show `auth.signOutFailed` ("Utloggningen misslyckades och du är fortfarande inloggad. Försök igen.") in a `role="alert"` region next to the button, since the server session may still be alive on a shared computer. |
 | No permission / signed out | Never rendered: both layouts are used only behind the `auth` middleware. Still use `v-if="auth.isAuthenticated"` as a guard. |
 | Empty / loading | Not applicable. |
 
