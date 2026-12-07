@@ -36,12 +36,15 @@ jobs:
         ports: ["6379:6379"]
     env:
       TEST_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
-      DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
-      # Control plane (ADR 0001): a second database on the same server, created below.
+      # Control plane (ADR 0001): a second database on the same server, created below. The CLI
+      # and control-plane migrations use the admin URL; the app's runtime URL uses the
+      # read-only `control_app` role that those migrations create.
       TEST_CONTROL_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/control_test
-      CONTROL_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/control_test
-      # Tenant databases (ADR 0001): the tests provision tenant_a_test and tenant_b_test, each
-      # with its own role, through this admin URL; the migration job provisions `ci` below.
+      CONTROL_ADMIN_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/control_test
+      CONTROL_DATABASE_URL: postgresql+asyncpg://control_app:ci-only-control-app-password@localhost:5432/control_test
+      CONTROL_APP_DB_PASSWORD: ci-only-control-app-password
+      # Tenant databases (ADR 0001): the tests provision their own (tenant_*_test) through
+      # this admin URL; the lifecycle step creates two more with the CLI.
       TENANT_ADMIN_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
       TENANT_DB_HOST: localhost
       TENANT_DB_PORT: "5432"
@@ -74,25 +77,39 @@ jobs:
           alembic -c alembic_control.ini downgrade base
           alembic -c alembic_control.ini upgrade head
 
-      - name: Tenant DB migrations (provision, check, round-trip of the latest migration)
-        # Full round-trip from base is the known-red step below (P0-4). P0-2c turns this into
-        # `python -m app.tenancy migrate --all` over several tenants.
+      - name: Tenants via the CLI (create 2, migrate --all, round-trip, check each, offboard one)
+        # `migrate` exits non-zero if any tenant fails, which fails the build.
         run: |
-          python -m app.tenancy register --slug ci --host ci.example.test \
-            --tenant-id 00000000-0000-4000-8000-0000000000c1 \
-            --db-name tenant_ci_test --db-role tenant_ci_test
-          python -m app.tenancy provision --slug ci
-          alembic -x tenant=ci check
-          alembic -x tenant=ci downgrade -1
-          alembic -x tenant=ci upgrade head
-          alembic -x tenant=ci check
+          for n in one two; do
+            python -m app.tenancy create --slug ci-$n --name "CI $n" \
+              --host ci-$n.example.test --admin-email admin@example.org
+          done
+          python -m app.tenancy migrate --all
+          python -m app.tenancy migrate --all --revision -1 --allow-downgrade
+          python -m app.tenancy migrate --all
+          for slug in ci-one ci-two; do alembic -x tenant=$slug check; done
+          python -m app.tenancy suspend --slug ci-two
+          python -m app.tenancy export --slug ci-two --out "$RUNNER_TEMP/ci-two-export"
+          python -m app.tenancy drop --slug ci-two --confirm ci-two \
+            --export-manifest "$RUNNER_TEMP/ci-two-export/manifest.json"
+          python -m app.tenancy migrate --all
 
-      - name: Migrations apply and match models (dev/default DB)
+      - name: Bare alembic refuses outside development
+        run: |
+          if alembic upgrade head; then echo "a bare alembic run was allowed"; exit 1; fi
+
+      - name: Scratch DB migrations apply and match models (APP_ENV=development)
+        env:
+          APP_ENV: development
+          DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
         run: |
           alembic upgrade head
           alembic check
-      - name: Migration round-trip (downgrade base → upgrade head)
+      - name: Migration round-trip from base (scratch DB)
         continue-on-error: true # P0-4
+        env:
+          APP_ENV: development
+          DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
         run: |
           alembic downgrade base
           alembic upgrade head

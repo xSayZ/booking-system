@@ -11,7 +11,9 @@ from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-TENANT_STATUSES = ("active", "suspended")
+# `provisioning`: being created by `python -m app.tenancy create`; never served (only
+# `active` tenants resolve). `create` flips it to `active` once everything is in place.
+TENANT_STATUSES = ("provisioning", "active", "suspended")
 
 # Database and role names are used as SQL identifiers when provisioning (quoted, but still):
 # plain lowercase Postgres identifiers only, enforced by a check constraint too.
@@ -27,7 +29,9 @@ class Tenant(ControlBase):
     __table_args__ = (
         # A check constraint, not a Postgres enum: adding a status later is a plain
         # expand migration, and there is no enum type to drop on downgrade.
-        CheckConstraint("status IN ('active', 'suspended')", name="ck_tenants_status"),
+        CheckConstraint(
+            "status IN ('provisioning', 'active', 'suspended')", name="ck_tenants_status"
+        ),
         CheckConstraint(f"db_name ~ '{PG_IDENTIFIER_PATTERN}'", name="ck_tenants_db_name"),
         CheckConstraint(f"db_role ~ '{PG_IDENTIFIER_PATTERN}'", name="ck_tenants_db_role"),
     )

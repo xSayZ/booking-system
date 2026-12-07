@@ -24,12 +24,16 @@ docker exec "$DB" createdb -U test control_test
 
 URL="postgresql+asyncpg://test:test@$DB:5432/test"
 CONTROL_URL="postgresql+asyncpg://test:test@$DB:5432/control_test"
-# Tenant databases (ADR 0001): the tests provision tenant_a_test and tenant_b_test (each with
-# its own role) through the admin URL; the migration steps below provision one more, `ci`.
+# The app's read-only control-plane role (created by the control-plane migrations).
+CONTROL_APP_PASSWORD="ci-only-control-app-password"
+CONTROL_APP_URL="postgresql+asyncpg://control_app:$CONTROL_APP_PASSWORD@$DB:5432/control_test"
+# Tenant databases (ADR 0001): the tests provision their own (tenant_*_test) through the
+# admin URL; the lifecycle steps below create two more with the CLI and migrate them all.
 docker run --rm --network "$NET" \
   -v "$BACKEND:/src:ro" -v booking-pip-cache:/root/.cache/pip \
-  -e TEST_DATABASE_URL="$URL" -e DATABASE_URL="$URL" \
-  -e TEST_CONTROL_DATABASE_URL="$CONTROL_URL" -e CONTROL_DATABASE_URL="$CONTROL_URL" \
+  -e TEST_DATABASE_URL="$URL" -e SCRATCH_DATABASE_URL="$URL" \
+  -e TEST_CONTROL_DATABASE_URL="$CONTROL_URL" -e CONTROL_ADMIN_DATABASE_URL="$CONTROL_URL" \
+  -e CONTROL_DATABASE_URL="$CONTROL_APP_URL" -e CONTROL_APP_DB_PASSWORD="$CONTROL_APP_PASSWORD" \
   -e TENANT_ADMIN_DATABASE_URL="$URL" -e TENANT_DB_HOST="$DB" -e TENANT_DB_PORT=5432 \
   -e TENANT_DB_MASTER_SECRET=ci-only-tenant-db-master-secret-0123456789 \
   -e SECRET_KEY=ci-only-not-a-real-secret-0123456789abcdef \
@@ -46,19 +50,28 @@ docker run --rm --network "$NET" \
     alembic -c alembic_control.ini downgrade base
     alembic -c alembic_control.ini upgrade head
     echo OK
-    echo '== tenant DB: provision, check, round-trip of the latest migration'
-    python -m app.tenancy register --slug ci --host ci.example.test --tenant-id 00000000-0000-4000-8000-0000000000c1 \
-      --db-name tenant_ci_test --db-role tenant_ci_test
-    python -m app.tenancy provision --slug ci
-    alembic -x tenant=ci check
-    alembic -x tenant=ci downgrade -1
-    alembic -x tenant=ci upgrade head
-    alembic -x tenant=ci check
+    echo '== tenants: create 2 via the CLI, migrate --all, round-trip (-1, head), check each'
+    python -m app.tenancy create --slug ci-one --name 'CI One' --host ci-one.example.test --admin-email admin@example.org
+    python -m app.tenancy create --slug ci-two --name 'CI Two' --host ci-two.example.test --admin-email admin@example.org
+    python -m app.tenancy migrate --all
+    python -m app.tenancy migrate --all --revision -1 --allow-downgrade
+    python -m app.tenancy migrate --all
+    for slug in ci-one ci-two; do alembic -x tenant=\$slug check; done
     echo OK
-    echo '== alembic upgrade';   alembic upgrade head >/dev/null 2>&1 && echo OK
-    echo '== alembic check';     alembic check 2>&1 | tail -n 1
-    echo '== migration round-trip'
-    (alembic downgrade base >/dev/null 2>&1 && alembic upgrade head >/dev/null 2>&1 && echo OK) || echo 'FAILED (known: P0-4)'
+    echo '== offboard one tenant via the CLI: suspend, export, drop'
+    python -m app.tenancy suspend --slug ci-two
+    python -m app.tenancy export --slug ci-two --out /tmp/ci-two-export
+    python -m app.tenancy drop --slug ci-two --confirm ci-two --export-manifest /tmp/ci-two-export/manifest.json
+    python -m app.tenancy migrate --all
+    echo OK
+    echo '== bare alembic refuses outside development'
+    if alembic upgrade head >/dev/null 2>&1; then echo 'FAILED: a bare alembic run was allowed'; exit 1; fi
+    echo OK
+    echo '== scratch DB (APP_ENV=development): upgrade, check, round-trip from base'
+    export APP_ENV=development DATABASE_URL=\$SCRATCH_DATABASE_URL
+    alembic upgrade head >/dev/null 2>&1
+    alembic check 2>&1 | tail -n 1
+    (alembic downgrade base >/dev/null 2>&1 && alembic upgrade head >/dev/null 2>&1 && echo OK) || echo 'round-trip FAILED (known: P0-4)'
     echo '== pip-audit'
     pip-audit -r requirements.txt --progress-spinner off 2>&1 | tail -n 15 || echo 'FAILED (known: P0-3)'
   "
