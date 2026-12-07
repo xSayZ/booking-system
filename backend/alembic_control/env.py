@@ -11,6 +11,7 @@ from alembic import context
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from app.tenancy.models import ControlBase  # noqa: E402
+from app.tenancy.provisioning import control_admin_url  # noqa: E402
 
 config = context.config
 
@@ -21,12 +22,8 @@ target_metadata = ControlBase.metadata
 
 # Runs as the control-plane admin (it creates tables and the app's read-only role), not as
 # the app's runtime `control_app` role.
-CONTROL_DATABASE_URL = (
-    os.environ.get("CONTROL_ADMIN_DATABASE_URL")
-    or os.environ.get(
-        "CONTROL_DATABASE_URL", "postgresql+asyncpg://booking:booking@db:5432/booking_control"
-    )
-).replace("postgresql+asyncpg", "postgresql+psycopg2")
+# CONTROL_ADMIN_DATABASE_URL, else CONTROL_DATABASE_URL (from the settings).
+CONTROL_DATABASE_URL = control_admin_url().replace("postgresql+asyncpg", "postgresql+psycopg2")
 
 
 def run_migrations_offline() -> None:

@@ -56,7 +56,11 @@ which tenants exist.
 
 ## Deployment: same-origin API, Host passed through (added in P0-2a)
 - The browser calls the API **same-origin** on the tenant's host (relative `/api/...`), so the
-  backend sees that host. There is no CORS configuration.
+  backend sees that host. By default there is no CORS at all. `CORS_ORIGINS` (P0-6) is an
+  explicit opt-in: a comma-separated list of exact origins that are allowed with credentials.
+  `*` and other wildcards are refused at startup. The list is global, so it applies to all
+  tenants. Tenant resolution is unaffected, because a cross-origin call still goes to the
+  tenant's own host and the tenant comes from that `Host`, never from `Origin`.
 - Whatever sits in front of the backend must forward `/api` **with the original `Host`
   header**. Dev: the Nuxt dev server proxies `/api` (`nitro.devProxy`, `changeOrigin: false`).
   Production: nginx in front of the static SPA does the same, e.g.

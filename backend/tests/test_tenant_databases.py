@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 import app.main as main_module
+from app.core.config import ConfigError, Settings, get_settings
 from app.core.database import get_db
 from app.main import app, lifespan
 from app.models import BookableWindow, Booking, Resource, Room
@@ -67,16 +68,15 @@ def test_hmac_password_is_derived_per_tenant():
 def test_missing_or_short_master_secret_is_refused(secret):
     env = {} if secret is None else {"TENANT_DB_MASTER_SECRET": secret}
     with pytest.raises(TenantConfigError):
-        load_tenant_db_settings(env)
+        load_tenant_db_settings(Settings.from_env(env))
     if secret is not None:
         with pytest.raises(TenantConfigError):
             HmacTenantCredentials(secret)
 
 
 def test_settings_from_env():
-    settings = load_tenant_db_settings(
-        {"TENANT_DB_MASTER_SECRET": SECRET, "TENANT_DB_HOST": "pg", "TENANT_DB_PORT": "6432"}
-    )
+    env = {"TENANT_DB_MASTER_SECRET": SECRET, "TENANT_DB_HOST": "pg", "TENANT_DB_PORT": "6432"}
+    settings = load_tenant_db_settings(Settings.from_env(env))
     assert (settings.host, settings.port, settings.max_engines) == ("pg", 6432, 50)
     assert SECRET not in repr(settings)
 
@@ -88,11 +88,12 @@ async def test_app_refuses_to_start_without_master_secret(monkeypatch):
     monkeypatch.setattr(main_module, "assert_control_role_is_read_only", _read_only)
     monkeypatch.setattr(registry_module, "_registry", None)
     monkeypatch.delenv("TENANT_DB_MASTER_SECRET", raising=False)
-    with pytest.raises(TenantConfigError):
+    with pytest.raises(ConfigError, match="TENANT_DB_MASTER_SECRET"):
         async with lifespan(app):
             pass
 
     monkeypatch.setenv("TENANT_DB_MASTER_SECRET", SECRET)
+    get_settings.cache_clear()
     async with lifespan(app):
         assert registry_module._registry is not None
     assert registry_module._registry is None  # disposed on shutdown

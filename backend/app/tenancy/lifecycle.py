@@ -24,6 +24,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
+from app.core.config import get_settings
 from app.tenancy.credentials import (
     HmacTenantCredentials,
     TenantCredentials,
@@ -85,7 +86,8 @@ class LifecycleContext:
     # Databases on the cluster that tenant roles must not connect to (the control plane).
     non_tenant_databases: tuple[str, ...]
     out: Callable[[str], None] = print
-    env: dict[str, str] = field(default_factory=lambda: dict(os.environ))
+    # APP_ENV: destructive dev-only commands (seed-demo, migrating to base) check it.
+    app_env: str = field(default_factory=lambda: get_settings().app_env)
 
     @classmethod
     def from_env(cls) -> "LifecycleContext":
@@ -387,7 +389,7 @@ def migrate(
     target is a downgrade for any tenant, nothing is touched unless `allow_downgrade`; `base`
     is refused outside APP_ENV=development even then.
     """
-    if revision == "base" and ctx.env.get("APP_ENV") != "development":
+    if revision == "base" and ctx.app_env != "development":
         raise LifecycleError("--revision base drops every table: only with APP_ENV=development")
     with _control(ctx) as session:
         query = select(Tenant).order_by(Tenant.slug)
@@ -786,7 +788,7 @@ def seed_demo(ctx: LifecycleContext, slug: str) -> None:
     """Dev-only demo data. Does nothing if the tenant already has any location."""
     from app.models import BookableWindow, Booking, Location, Resource, Room, User
 
-    if ctx.env.get("APP_ENV") != "development":
+    if ctx.app_env != "development":
         raise LifecycleError("seed-demo is only allowed with APP_ENV=development")
     with _control(ctx) as session:
         tenant = _require(session, slug)

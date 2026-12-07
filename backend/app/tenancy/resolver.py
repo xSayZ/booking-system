@@ -5,7 +5,6 @@ any other client-controlled input are never consulted. In production the reverse
 must pass the original Host through (see ADR 0001, "Deployment").
 """
 
-import os
 import re
 import time
 import uuid
@@ -17,6 +16,7 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import get_settings
 from app.tenancy.control_db import ControlSessionLocal
 from app.tenancy.credentials import TenantDatabase
 from app.tenancy.models import Tenant, TenantHostname
@@ -174,7 +174,7 @@ def public_base_url(tenant: ResolvedTenant) -> str:
     The hostname is the resolved (control-plane registered) one, and the port comes from
     configuration, so a crafted Host header can't redirect links anywhere else.
     """
-    base = urlsplit(os.environ.get("BASE_URL", "http://localhost:3000"))
+    base = urlsplit(get_settings().base_url)
     scheme = base.scheme or "https"
     port = f":{base.port}" if base.port else ""
     return f"{scheme}://{tenant.hostname}{port}"

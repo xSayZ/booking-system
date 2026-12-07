@@ -4,8 +4,6 @@ The app only reads the control plane, as the read-only `control_app` role (contr
 migration c0a3). Writes go through `python -m app.tenancy` with CONTROL_ADMIN_DATABASE_URL.
 """
 
-import os
-
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -14,13 +12,16 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-CONTROL_DATABASE_URL = os.environ.get(
-    "CONTROL_DATABASE_URL", "postgresql+asyncpg://control_app@db:5432/booking_control"
-)
+from app.core.config import get_settings
 
-# Lookups are cached by the resolver, so a small pool is plenty.
+# Lookups are cached by the resolver, so a small pool is plenty. Never `echo`: SQL logs carry
+# parameters, i.e. personal data.
 control_engine = create_async_engine(
-    CONTROL_DATABASE_URL, pool_size=2, max_overflow=3, pool_pre_ping=True
+    get_settings().control_database_url,
+    pool_size=2,
+    max_overflow=3,
+    pool_pre_ping=True,
+    echo=False,
 )
 
 ControlSessionLocal = async_sessionmaker(

@@ -51,9 +51,12 @@ if TEST_CONTROL_DATABASE_URL:
     os.environ["CONTROL_ADMIN_DATABASE_URL"] = TEST_CONTROL_DATABASE_URL
 os.environ["CONTROL_APP_DB_ROLE"] = CONTROL_APP_ROLE
 os.environ["CONTROL_APP_DB_PASSWORD"] = CONTROL_APP_PASSWORD
+# Signs test tokens. CI sets its own; a bare `pytest` (APP_ENV defaults to production) needs one.
+os.environ.setdefault("SECRET_KEY", "test-only-secret-key-0123456789abcdef")
 
 from app.api import auth as auth_api  # noqa: E402
 from app.api import bookings as bookings_api  # noqa: E402
+from app.core.config import get_settings  # noqa: E402
 from app.core.database import Base  # noqa: E402
 from app.core.security import create_access_token  # noqa: E402
 from app.main import app  # noqa: E402
@@ -73,6 +76,16 @@ from app.tenancy.registry import (  # noqa: E402
     get_engine_registry,
 )
 from app.tenancy.resolver import TenantResolver, get_tenant_resolver  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fresh_settings() -> Iterator[None]:
+    """Each test reads settings from its own environment (`get_settings` is cached). A test
+    that changes the environment mid-way calls `get_settings.cache_clear()` itself."""
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
 
 # Tenant database slots, in the order `make_tenant` hands them out.
 TENANT_SLOTS = ("tenant_a_test", "tenant_b_test")
@@ -377,7 +390,7 @@ def lifecycle_ctx(
         admin_url_for=lambda host: _databases.admin_url,
         non_tenant_databases=(_databases.control_db,),
         out=Output(),
-        env={"APP_ENV": "development"},
+        app_env="development",
     )
     yield ctx
     u = make_url(TEST_DATABASE_URL)

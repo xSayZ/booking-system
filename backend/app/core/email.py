@@ -1,3 +1,4 @@
+import logging
 import os
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -5,11 +6,9 @@ from email.mime.text import MIMEText
 import aiosmtplib
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-SMTP_HOST = os.environ.get("SMTP_HOST", "")
-SMTP_PORT = int(os.environ.get("SMTP_PORT", 587))
-SMTP_USER = os.environ.get("SMTP_USER", "")
-SMTP_PASS = os.environ.get("SMTP_PASS", "")
-SMTP_FROM = os.environ.get("SMTP_FROM", "noreply@example.com")
+from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 template_env = Environment(
     autoescape=select_autoescape(["html"]),
@@ -18,24 +17,27 @@ template_env = Environment(
 
 
 async def send_email(to: str, subject: str, html: str):
-    if not SMTP_HOST:
-        # No SMTP configured — print to console for dev
-        print(f"\n📧 Email to {to}\nSubject: {subject}\n{html}\n")
+    settings = get_settings()
+    if not settings.smtp_host:
+        # Never print or log the recipient, subject or body: they hold personal data and
+        # magic-link tokens. In dev, compose points SMTP_HOST at Mailhog (localhost:8025).
+        logger.warning("SMTP_HOST is not set: email not sent")
         return
 
     message = MIMEMultipart("alternative")
-    message["From"] = SMTP_FROM
+    message["From"] = settings.smtp_from
     message["To"] = to
     message["Subject"] = subject
     message.attach(MIMEText(html, "html"))
 
     await aiosmtplib.send(
         message,
-        hostname=SMTP_HOST,
-        port=SMTP_PORT,
-        username=SMTP_USER,
-        password=SMTP_PASS,
-        start_tls=False,
+        hostname=settings.smtp_host,
+        port=settings.smtp_port,
+        # No credentials = no AUTH (e.g. Mailhog, or a relay that trusts the network).
+        username=settings.smtp_user or None,
+        password=settings.smtp_pass or None,
+        start_tls=settings.smtp_starttls,
     )
 
 
