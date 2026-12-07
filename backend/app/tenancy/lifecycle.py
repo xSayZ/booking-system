@@ -35,6 +35,7 @@ from app.tenancy.credentials import (
 )
 from app.tenancy.models import Tenant, TenantHostname
 from app.tenancy.provisioning import (
+    RETIRED_TENANT_REVISIONS,
     ProvisioningError,
     _connect,
     admin_url_for,
@@ -45,6 +46,7 @@ from app.tenancy.provisioning import (
     migrate_tenant_database,
     provision_tenant_database,
     tenant_revision,
+    tenant_target_is_base,
 )
 from app.tenancy.resolver import CACHE_TTL_SECONDS, normalize_host
 
@@ -387,10 +389,14 @@ def migrate(
 
     Downgrades destroy data (the baseline's downgrade drops bookings, resources, ...). If the
     target is a downgrade for any tenant, nothing is touched unless `allow_downgrade`; `base`
-    is refused outside APP_ENV=development even then.
+    (or a `-N` that reaches it, e.g. `-1` at the baseline) is refused outside
+    APP_ENV=development even then.
+
+    A tenant at the retired pre-P0-4 head is restamped to the baseline first (reported).
     """
+    base_refused = f"--revision {revision} drops every table: only with APP_ENV=development"
     if revision == "base" and ctx.app_env != "development":
-        raise LifecycleError("--revision base drops every table: only with APP_ENV=development")
+        raise LifecycleError(base_refused)
     with _control(ctx) as session:
         query = select(Tenant).order_by(Tenant.slug)
         if slug is not None:
@@ -398,6 +404,14 @@ def migrate(
         tenants = [(t.slug, t.status, _database(t)) for t in session.execute(query).scalars()]
     if slug is not None and not tenants:
         raise LifecycleError(f"no tenant with slug {slug!r}")
+    if revision.startswith("-") and ctx.app_env != "development":
+        reaching_base = []
+        for tenant_slug, _status, db in tenants:
+            with suppress(Exception):  # unreachable: reported by the loop below
+                if tenant_target_is_base(ctx.tenant_url(db), revision):
+                    reaching_base.append(tenant_slug)
+        if reaching_base:
+            raise LifecycleError(f"{base_refused} (reaches base for {', '.join(reaching_base)})")
     if not allow_downgrade:
         downgrading = []
         for tenant_slug, _status, db in tenants:
@@ -417,12 +431,18 @@ def migrate(
         before = after = detail = None
         try:
             before = tenant_revision(url)
+            if RETIRED_TENANT_REVISIONS.get(before):
+                ctx.out(
+                    f"{tenant_slug}: restamping retired revision {before} -> "
+                    f"{RETIRED_TENANT_REVISIONS[before]} (identical schema, P0-4)"
+                )
             migrate_tenant_database(url, revision, allow_downgrade=allow_downgrade)
             after = tenant_revision(url)
             results.append(MigrationResult(tenant_slug, status, before, after, None))
         except Exception as exc:  # report and continue with the next tenant
             results.append(MigrationResult(tenant_slug, status, before, after, type(exc).__name__))
-            detail = describe_error(exc)
+            # Our own messages carry no row values; Postgres' might (describe_error).
+            detail = str(exc) if isinstance(exc, ProvisioningError) else describe_error(exc)
         r = results[-1]
         outcome = "OK" if r.ok else f"FAILED ({r.error})"
         ctx.out(f"{r.slug:<24} {r.status:<12} {r.before or '-'} -> {r.after or '-'}  {outcome}")

@@ -50,11 +50,12 @@ docker run --rm --network "$NET" \
     alembic -c alembic_control.ini downgrade base
     alembic -c alembic_control.ini upgrade head
     echo OK
-    echo '== tenants: create 2 via the CLI, migrate --all, round-trip (-1, head), check each'
+    echo '== tenants: create 2 via the CLI, migrate --all, round-trip (base: development only), check each'
     python -m app.tenancy create --slug ci-one --name 'CI One' --host ci-one.example.test --admin-email admin@example.org
     python -m app.tenancy create --slug ci-two --name 'CI Two' --host ci-two.example.test --admin-email admin@example.org
     python -m app.tenancy migrate --all
-    python -m app.tenancy migrate --all --revision -1 --allow-downgrade
+    if python -m app.tenancy migrate --all --revision base --allow-downgrade >/dev/null 2>&1; then echo 'FAILED: migrating to base was allowed outside development'; exit 1; fi
+    APP_ENV=development python -m app.tenancy migrate --all --revision base --allow-downgrade
     python -m app.tenancy migrate --all
     for slug in ci-one ci-two; do alembic -x tenant=\$slug check; done
     echo OK
@@ -70,8 +71,11 @@ docker run --rm --network "$NET" \
     echo '== scratch DB (APP_ENV=development): upgrade, check, round-trip from base'
     export APP_ENV=development DATABASE_URL=\$SCRATCH_DATABASE_URL
     alembic upgrade head >/dev/null 2>&1
-    alembic check 2>&1 | tail -n 1
-    (alembic downgrade base >/dev/null 2>&1 && alembic upgrade head >/dev/null 2>&1 && echo OK) || echo 'round-trip FAILED (known: P0-4)'
+    alembic check >/tmp/check.log 2>&1 || { cat /tmp/check.log; echo 'FAILED: alembic check'; exit 1; }; tail -n 1 /tmp/check.log
+    alembic downgrade base >/dev/null 2>&1 || { echo 'FAILED: alembic downgrade base'; exit 1; }
+    alembic upgrade head >/dev/null 2>&1 || { echo 'FAILED: alembic upgrade head after downgrade base'; exit 1; }
+    alembic check >/tmp/check.log 2>&1 || { cat /tmp/check.log; echo 'FAILED: alembic check after the round-trip'; exit 1; }; tail -n 1 /tmp/check.log
+    echo OK
     echo '== pip-audit'
     pip-audit -r requirements.txt --progress-spinner off
   "

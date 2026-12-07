@@ -54,7 +54,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--allow-downgrade",
         action="store_true",
-        help="allow a target below the current revision (destroys data; base: dev only)",
+        help="allow a target below the current revision (destroys data; base, or a -N "
+        "reaching it: dev only)",
     )
 
     for name in ("suspend", "activate"):

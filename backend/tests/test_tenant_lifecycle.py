@@ -206,7 +206,7 @@ def test_migrate_all_reports_and_continues_past_a_broken_tenant(lifecycle_ctx):
     assert by_slug["lc-mig-broken-test"].error == "OperationalError"
     for slug in ("lc-mig-one-test", "lc-mig-two-test"):
         assert by_slug[slug].ok and by_slug[slug].before == head
-        assert by_slug[slug].after not in (None, head)
+        assert by_slug[slug].after != head  # at the baseline, -1 is base (None)
     assert by_slug["lc-mig-two-test"].status == "suspended"
     assert any("FAILED (OperationalError)" in line for line in ctx.out)
     assert any("suspended tenants are migrated too" in line for line in ctx.out)
@@ -226,9 +226,7 @@ def test_migrate_refuses_downgrades_without_allow_downgrade(lifecycle_ctx, capsy
     _create(ctx, "lc-down-two-test")
     version = "SELECT version_num FROM alembic_version"
     head = _tenant_query(ctx, "lc-down-one-test", version)[0][0]
-    ancestor = "ccf1f1b872e5"
-
-    for target in ("-1", ancestor):
+    for target in ("-1", "base"):
         assert run(["migrate", "--all", "--revision", target], ctx) == 1
         assert "is a downgrade for lc-down-one-test, lc-down-two-test" in capsys.readouterr().err
     for slug in ("lc-down-one-test", "lc-down-two-test"):
@@ -238,6 +236,10 @@ def test_migrate_refuses_downgrades_without_allow_downgrade(lifecycle_ctx, capsy
     ctx.app_env = "production"
     assert run(["migrate", "--all", "--revision", "base", "--allow-downgrade"], ctx) == 1
     assert "APP_ENV=development" in capsys.readouterr().err
+    assert _tenant_query(ctx, "lc-down-one-test", version) == [(head,)]
+    # ... and so is a relative target that reaches base (at the baseline, -1 already does).
+    assert run(["migrate", "--all", "--revision", "-99", "--allow-downgrade"], ctx) == 1
+    assert "reaches base for lc-down-one-test, lc-down-two-test" in capsys.readouterr().err
     assert _tenant_query(ctx, "lc-down-one-test", version) == [(head,)]
 
     # Upgrades (no-ops at head) need no flag.
@@ -453,10 +455,10 @@ def test_migrate_tenant_database_moves_both_ways(lifecycle_ctx):
     version = "SELECT version_num FROM alembic_version"
     head = _query(url, version)[0][0]
     with pytest.raises(ProvisioningError, match="is a downgrade"):
-        migrate_tenant_database(url, "ccf1f1b872e5")  # an ancestor: downgrade
+        migrate_tenant_database(url, "base")
     assert _query(url, version) == [(head,)]
-    migrate_tenant_database(url, "ccf1f1b872e5", allow_downgrade=True)
-    assert _query(url, version) == [("ccf1f1b872e5",)]
+    migrate_tenant_database(url, "base", allow_downgrade=True)
+    assert _query(url, version) == []
     migrate_tenant_database(url, "head")
     assert _query(url, version) == [(head,)]
 

@@ -78,14 +78,19 @@ jobs:
           alembic -c alembic_control.ini upgrade head
 
       - name: Tenants via the CLI (create 2, migrate --all, round-trip, check each, offboard one)
-        # `migrate` exits non-zero if any tenant fails, which fails the build.
+        # `migrate` exits non-zero if any tenant fails, which fails the build. This job runs with
+        # APP_ENV=production (the default), where migrating to base is refused; the round-trip
+        # through base (the tenant schema is one baseline revision, P0-4) runs as development.
         run: |
           for n in one two; do
             python -m app.tenancy create --slug ci-$n --name "CI $n" \
               --host ci-$n.example.test --admin-email admin@example.org
           done
           python -m app.tenancy migrate --all
-          python -m app.tenancy migrate --all --revision -1 --allow-downgrade
+          if python -m app.tenancy migrate --all --revision base --allow-downgrade; then
+            echo "migrating to base was allowed outside development"; exit 1
+          fi
+          APP_ENV=development python -m app.tenancy migrate --all --revision base --allow-downgrade
           python -m app.tenancy migrate --all
           for slug in ci-one ci-two; do alembic -x tenant=$slug check; done
           python -m app.tenancy suspend --slug ci-two
@@ -106,13 +111,13 @@ jobs:
           alembic upgrade head
           alembic check
       - name: Migration round-trip from base (scratch DB)
-        continue-on-error: true # P0-4
         env:
           APP_ENV: development
           DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
         run: |
           alembic downgrade base
           alembic upgrade head
+          alembic check
 
       - name: Dependency audit
         run: pip-audit -r requirements.txt

@@ -21,9 +21,6 @@ import pytest
 from alembic.script import ScriptDirectory
 from fastapi.params import Depends as DependsParam
 from sqlalchemy import make_url, select, text
-from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
 import app.main as main_module
 from app.core.config import ConfigError, Settings, get_settings
@@ -39,10 +36,10 @@ from app.tenancy.credentials import (
     TenantDbSettings,
     load_tenant_db_settings,
 )
-from app.tenancy.provisioning import migrate_tenant_database, scram_sha256_verifier
+from app.tenancy.provisioning import scram_sha256_verifier
 from app.tenancy.registry import TenantEngineRegistry, get_engine_registry
 from app.tenancy.resolver import get_tenant
-from tests.conftest import auth_header, drop_tenant_dbs
+from tests.conftest import auth_header
 
 integration = pytest.mark.integration
 
@@ -360,42 +357,6 @@ async def test_provisioning_never_sends_the_plaintext_password(_databases, monke
     # The stored verifier still authenticates the derived password.
     conn = await _connect_as(_databases.url(db), db.db_name)
     await conn.close()
-
-
-@integration
-async def test_drop_instance_id_migration_refuses_to_merge_tenants(_databases):
-    name = "tenant_guard_test"
-    db = TenantDatabase(tenant_id=uuid.uuid4(), db_name=name, db_role=name)
-    drop_tenant_dbs((name,))
-    try:
-        _databases.provision(db, revision="ccf1f1b872e5")  # last schema with instance_id
-        url = _databases.url(db)
-        engine = create_async_engine(url, poolclass=NullPool)
-        tenant_1, tenant_2 = uuid.uuid4(), uuid.uuid4()
-        async with engine.begin() as conn:
-            await conn.execute(
-                text("INSERT INTO locations (id, instance_id, name) VALUES (:id, :tid, 'L')"),
-                [{"id": uuid.uuid4(), "tid": tenant_1}, {"id": uuid.uuid4(), "tid": tenant_2}],
-            )
-
-        with pytest.raises(DBAPIError, match="more than one instance_id"):
-            migrate_tenant_database(url, "head")
-
-        version = "SELECT version_num FROM alembic_version"
-        async with engine.begin() as conn:
-            assert (await conn.execute(text(version))).scalar() == "ccf1f1b872e5"
-            # Nothing was dropped; once only one tenant's rows remain, it upgrades.
-            await conn.execute(
-                text("DELETE FROM locations WHERE instance_id = :tid"), {"tid": tenant_2}
-            )
-        migrate_tenant_database(url, "head")
-        async with engine.connect() as conn:
-            head = ScriptDirectory(str(APP_DIR.parent / "alembic")).get_current_head()
-            assert (await conn.execute(text(version))).scalar() == head
-            assert (await conn.execute(text("SELECT count(*) FROM locations"))).scalar() == 1
-        await engine.dispose()
-    finally:
-        drop_tenant_dbs((name,))
 
 
 @integration

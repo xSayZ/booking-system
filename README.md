@@ -112,7 +112,19 @@ A failing tenant doesn't stop the others; the release step fails and the report 
 Tenants are briefly on different versions, so migrations must be expand/contract.
 A target below a tenant's current revision is a downgrade and can destroy data (dropped
 tables and columns): `migrate` refuses it, before touching any tenant, unless you pass
-`--allow-downgrade`. Take an export first. `--revision base` is refused outside development.
+`--allow-downgrade`. Take an export first. `--revision base`, or a `-N` that reaches base
+(while the schema is the single baseline revision, `-1` does), is refused outside development.
+
+**Tenant schema baseline (P0-4).** The pre-production tenant history was squashed into one
+revision, `0001_tenant_baseline`, whose schema is identical to the retired head
+`d2b0_drop_instance_id`. `migrate` restamps a database still at `d2b0_drop_instance_id` to
+the baseline automatically (it prints `restamping retired revision ...`). Without the CLI:
+`alembic -x tenant=<slug> stamp --purge 0001_tenant_baseline`, but only on a database at
+`d2b0_drop_instance_id`. A database at an older retired revision still has `instance_id`
+columns: `migrate` refuses it; recreate it (dev data only, there was no production then).
+Every migration's `downgrade()` must undo everything its `upgrade()` created, enum types
+included: `tests/test_migrations.py` downgrades a scratch tenant DB to base, fails on any
+leftover table, sequence, index, function or enum type, and upgrades again.
 
 ### Suspending
 `python -m app.tenancy suspend --slug region-x` takes the host offline (404) within 60 s
