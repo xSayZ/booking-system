@@ -7,12 +7,11 @@ Adding a route without a role requirement therefore fails CI.
 
 from collections.abc import Iterable, Iterator
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.dependencies.models import Dependant
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
 from starlette.routing import BaseRoute, Route
 
 from app.core.dependencies import get_current_user, has_role, require_role
@@ -42,37 +41,31 @@ ADMIN_PREFIX = "/api/admin"
 ADMIN_ROLES = frozenset({"admin", "super_admin"})
 
 
-def _flatten(routes: Iterable[BaseRoute]) -> Iterator[BaseRoute]:
-    """Expand routers that newer FastAPI versions keep wrapped (`_IncludedRouter`)."""
-    for route in routes:
-        effective = getattr(route, "effective_route_contexts", None)
-        if effective is not None:
-            yield from _flatten(effective())
-        else:
-            yield route
-
-
-def _is_api_route(route: object) -> bool:
-    # APIRoute on older FastAPI; an effective route context (same attributes) on newer.
-    return isinstance(route, APIRoute) or (
-        hasattr(route, "dependant") and hasattr(route, "methods") and hasattr(route, "path")
-    )
-
-
 def _calls(dependant: Dependant) -> Iterator[object]:
     for dep in dependant.dependencies:
         yield dep.call
         yield from _calls(dep)
 
 
-def _is_authenticated(route: Any) -> bool:
+def _flatten(routes: Iterable[BaseRoute]) -> list[RouteContext]:
+    """Every route as served, with included routers expanded. In current FastAPI
+    `app.routes` holds one opaque entry per `include_router()`; the effective route's
+    `path`, `methods` and `dependant` include the router prefixes and dependencies."""
+    return list(iter_route_contexts(list(routes)))
+
+
+def _is_api(route: RouteContext) -> bool:
+    return isinstance(route.original_route, APIRoute)
+
+
+def _is_authenticated(route: RouteContext) -> bool:
     return any(
         call is get_current_user or getattr(call, "required_role", None)
         for call in _calls(route.dependant)
     )
 
 
-def _is_admin(route: Any) -> bool:
+def _is_admin(route: RouteContext) -> bool:
     return any(
         getattr(call, "required_role", None) in ADMIN_ROLES for call in _calls(route.dependant)
     )
@@ -85,8 +78,8 @@ def _violations(
 ) -> list[str]:
     problems = []
     for route in _flatten(routes):
-        path = getattr(route, "path", repr(route))
-        if not _is_api_route(route):
+        path = route.path or repr(route.original_route)
+        if not _is_api(route):
             if path not in public_non_api:
                 problems.append(f"{path}: non-API route not on the public allowlist")
             continue
@@ -110,21 +103,18 @@ def test_every_route_declares_its_role():
 
 
 def test_public_allowlist_has_no_stale_entries():
-    api_pairs = {
-        (method, r.path) for r in _flatten(app.routes) if _is_api_route(r) for method in r.methods
-    }
-    other_paths = {getattr(r, "path", None) for r in _flatten(app.routes) if not _is_api_route(r)}
+    routes = _flatten(app.routes)
+    api_pairs = {(method, r.path) for r in routes if _is_api(r) for method in r.methods}
+    other_paths = {r.path for r in routes if not _is_api(r)}
     assert PUBLIC_API_ROUTES - api_pairs == set()
     assert PUBLIC_NON_API_PATHS - other_paths == set()
 
 
 def test_admin_routes_exist():
-    # Guards against the enumeration silently checking nothing (e.g. a prefix rename).
-    admin_routes = [
-        r
-        for r in _flatten(app.routes)
-        if _is_api_route(r) and r.path.startswith(ADMIN_PREFIX + "/")
-    ]
+    # Guards against the enumeration silently checking nothing (e.g. a prefix rename, or
+    # a FastAPI upgrade that stops exposing included routes, as happened in P0-3).
+    routes = _flatten(app.routes)
+    admin_routes = [r for r in routes if _is_api(r) and r.path.startswith(ADMIN_PREFIX + "/")]
     assert len(admin_routes) >= 10
 
 
@@ -181,8 +171,8 @@ TENANTLESS_API_ROUTES = frozenset({("GET", "/api/health")})
 
 def _tenantless_violations(routes: Iterable[BaseRoute]) -> list[str]:
     problems = []
-    for route in routes:
-        if not isinstance(route, APIRoute):
+    for route in _flatten(routes):
+        if not _is_api(route):
             continue  # docs pages: no handlers of ours, no tenant data
         for method in sorted(route.methods):
             if (method, route.path) in TENANTLESS_API_ROUTES:
@@ -209,7 +199,17 @@ def test_tenant_enumeration_detects_missing_dependency():
 
     fake.add_api_route("/api/no-tenant", handler)
     fake.add_api_route("/api/via-user", user_handler)
-    assert _tenantless_violations(fake.routes) == ["GET /api/no-tenant: route without get_tenant"]
+    # Routes behind include_router() must be seen too (and router-level deps count).
+    nested = APIRouter(prefix="/api/nested")
+    nested.add_api_route("/no-tenant", handler)
+    fake.include_router(nested)
+    via_router = APIRouter(prefix="/api/via-router", dependencies=[Depends(get_tenant)])
+    via_router.add_api_route("/ok", handler)
+    fake.include_router(via_router)
+    assert sorted(_tenantless_violations(fake.routes)) == [
+        "GET /api/nested/no-tenant: route without get_tenant",
+        "GET /api/no-tenant: route without get_tenant",
+    ]
 
 
 def test_require_role_rejects_unknown_roles():

@@ -73,5 +73,5 @@ docker run --rm --network "$NET" \
     alembic check 2>&1 | tail -n 1
     (alembic downgrade base >/dev/null 2>&1 && alembic upgrade head >/dev/null 2>&1 && echo OK) || echo 'round-trip FAILED (known: P0-4)'
     echo '== pip-audit'
-    pip-audit -r requirements.txt --progress-spinner off 2>&1 | tail -n 15 || echo 'FAILED (known: P0-3)'
+    pip-audit -r requirements.txt --progress-spinner off
   "

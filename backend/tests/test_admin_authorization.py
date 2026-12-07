@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, iter_route_contexts
 
 from app.main import app
 from app.models import Booking
@@ -12,12 +12,18 @@ from tests.conftest import auth_header
 
 pytestmark = pytest.mark.integration
 
+# iter_route_contexts expands include_router() entries; plain `app.routes` no longer does.
 ADMIN_ROUTES = sorted(
     (method, route.path)
-    for route in app.routes
-    if isinstance(route, APIRoute) and route.path.startswith("/api/admin/")
+    for route in iter_route_contexts(app.routes)
+    if isinstance(route.original_route, APIRoute) and route.path.startswith("/api/admin/")
     for method in route.methods
 )
+
+
+def test_admin_routes_are_enumerated():
+    # An empty list would silently skip the parametrized tests below.
+    assert len(ADMIN_ROUTES) >= 10
 
 
 def _concrete(path: str) -> str:

@@ -15,7 +15,7 @@
   (`APIRouter(dependencies=[Depends(require_role("admin"))])`).
 - Ownership rules (e.g. "the owner or an admin may cancel") live in the domain layer
   (`booking_engine`) and receive the user, so they can't be bypassed by another route.
-- A test enumerates `app.routes` and fails if any non-public route lacks an auth dependency.
+- A test enumerates every route, including those from included routers (`fastapi.routing.iter_route_contexts(app.routes)`; since FastAPI 0.16x, `app.routes` alone no longer lists them), and fails if any non-public route lacks an auth dependency.
 
 ## Consequences
 Adding a route without a role becomes a CI failure, not a review comment.
