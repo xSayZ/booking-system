@@ -806,6 +806,9 @@ def _next_weekday(today: date) -> date:
 
 def seed_demo(ctx: LifecycleContext, slug: str) -> None:
     """Dev-only demo data. Does nothing if the tenant already has any location."""
+    from zoneinfo import ZoneInfo
+
+    from app.core.timezones import slot_utc
     from app.models import BookableWindow, Booking, Location, Resource, Room, User
 
     if ctx.app_env != "development":
@@ -849,8 +852,9 @@ def seed_demo(ctx: LifecycleContext, slug: str) -> None:
                         end_time=end,
                     )
                 )
+        # The 08:00–10:00 slot in the location's timezone, stored as UTC (P0-5).
         day = _next_weekday(datetime.now(UTC).date())
-        start = datetime.combine(day, time(8), tzinfo=UTC)
+        start, end = slot_utc(day, time(8), time(10), ZoneInfo(location.timezone))
         session.add(
             Booking(
                 location_id=location.id,
@@ -858,7 +862,7 @@ def seed_demo(ctx: LifecycleContext, slug: str) -> None:
                 entity_type="room",
                 booked_by=staff.id,
                 start_time=start,
-                end_time=start + timedelta(hours=2),
+                end_time=end,
                 title="Demo: simuleringsövning",
                 status="confirmed",
                 admin_status="pending_review",

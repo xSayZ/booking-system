@@ -1,18 +1,20 @@
 import calendar
-from datetime import date, datetime, time
+from datetime import UTC, date, datetime, tzinfo
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.timezones import entity_timezone, local_days_utc, slot_utc
 from app.models.bookable_window import BookableWindow
 from app.models.booking import Booking
 
 
-def _windows_for_day(
+def windows_for_day(
     all_windows: list[BookableWindow],
     day: date,
 ) -> list[BookableWindow]:
+    """The windows that apply on local `day` (weekday, validity range, blackout dates)."""
     day_of_week = day.weekday()
     valid = []
     for w in all_windows:
@@ -28,23 +30,39 @@ def _windows_for_day(
     return valid
 
 
+def bookable_slot(
+    day: date, window: BookableWindow, tz: tzinfo
+) -> tuple[datetime, datetime] | None:
+    """The window's aware UTC slot on local `day`, or None if it's empty or inverted there.
+
+    That happens for a window inside the spring-forward gap (02:00–03:00 Stockholm on the
+    last Sunday of March becomes 01:00Z–01:00Z) and for overnight windows (not supported).
+    Such a slot must never be bookable: the overlap check can't see a zero-length range.
+    """
+    start, end = slot_utc(day, window.start_time, window.end_time, tz)
+    return (start, end) if end > start else None
+
+
 def _day_status(
     valid_windows: list[BookableWindow],
     booked_slots: set[tuple[datetime, datetime]],
     day: date,
+    tz: tzinfo = UTC,
 ) -> str:
-    if not valid_windows:
+    """`booked_slots` are aware (start, end) pairs; window times are wall-clock in `tz`.
+
+    A window whose slot is empty or inverted on `day` (e.g. inside the spring-forward gap)
+    isn't bookable that day, so it doesn't count (see `bookable_slot`).
+    """
+    slots = [s for w in valid_windows if (s := bookable_slot(day, w, tz)) is not None]
+    if not slots:
         return "grey"
 
-    booked_count = sum(
-        1
-        for w in valid_windows
-        if (datetime.combine(day, w.start_time), datetime.combine(day, w.end_time)) in booked_slots
-    )
+    booked_count = sum(1 for s in slots if s in booked_slots)
 
     if booked_count == 0:
         return "green"
-    if booked_count == len(valid_windows):
+    if booked_count == len(slots):
         return "red"
     return "yellow"
 
@@ -56,21 +74,18 @@ async def get_day_status(
     day: date,
 ) -> str:
     """
-    Returns the status of a single day for a given entity.
+    Returns the status of a single (location-local) day for a given entity.
     grey   — no bookable windows defined for this day
     green  — windows exist, zero bookings
     yellow — windows exist, some bookings but not all slots taken
     red    — all windows fully booked
     """
+    tz = await entity_timezone(db, entity_id, entity_type)
     windows, booked_slots = await _fetch_windows_and_bookings(
-        db,
-        entity_id,
-        entity_type,
-        day,
-        day,
+        db, entity_id, entity_type, day, day, tz
     )
-    valid = _windows_for_day(windows, day)
-    return _day_status(valid, booked_slots, day)
+    valid = windows_for_day(windows, day)
+    return _day_status(valid, booked_slots, day, tz)
 
 
 async def get_month_availability(
@@ -81,25 +96,22 @@ async def get_month_availability(
     month: int,
 ) -> dict[str, str]:
     """
-    Returns availability status for every day in a month (2 queries total).
+    Returns availability status for every (location-local) day in a month.
     """
     days_in_month = calendar.monthrange(year, month)[1]
     first_day = date(year, month, 1)
     last_day = date(year, month, days_in_month)
 
+    tz = await entity_timezone(db, entity_id, entity_type)
     windows, booked_slots = await _fetch_windows_and_bookings(
-        db,
-        entity_id,
-        entity_type,
-        first_day,
-        last_day,
+        db, entity_id, entity_type, first_day, last_day, tz
     )
 
     result = {}
     for day_num in range(1, days_in_month + 1):
         day = date(year, month, day_num)
-        valid = _windows_for_day(windows, day)
-        result[day.isoformat()] = _day_status(valid, booked_slots, day)
+        valid = windows_for_day(windows, day)
+        result[day.isoformat()] = _day_status(valid, booked_slots, day, tz)
     return result
 
 
@@ -109,8 +121,9 @@ async def _fetch_windows_and_bookings(
     entity_type: str,
     start_date: date,
     end_date: date,
+    tz: tzinfo,
 ) -> tuple[list[BookableWindow], set[tuple[datetime, datetime]]]:
-    """Batch-fetch windows and confirmed bookings for a date range."""
+    """Batch-fetch windows and confirmed bookings for local days `start_date`..`end_date`."""
 
     # 1) All windows for this entity (one query)
     rows = await db.execute(
@@ -121,18 +134,17 @@ async def _fetch_windows_and_bookings(
     )
     windows = rows.scalars().all()
 
-    # 2) All confirmed bookings in the date range (one query)
-    range_start = datetime.combine(start_date, time.min)
-    range_end = datetime.combine(end_date, time.max)
+    # 2) All confirmed bookings starting on those local days (one query, aware UTC bounds)
+    range_start, range_end = local_days_utc(start_date, end_date, tz)
 
     rows = await db.execute(
         select(Booking.start_time, Booking.end_time).where(
             Booking.entity_id == entity_id,
             Booking.status == "confirmed",
             Booking.start_time >= range_start,
-            Booking.end_time <= range_end,
+            Booking.start_time < range_end,
         )
     )
-    booked_slots = {(r.start_time, r.end_time) for r in rows.all()}
+    booked_slots = {(r.start_time.astimezone(UTC), r.end_time.astimezone(UTC)) for r in rows.all()}
 
     return windows, booked_slots

@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,10 +27,17 @@ class BookingCreate(BaseModel):
     entity_id: UUID
     entity_type: str
     location_id: UUID
-    start_time: datetime
-    end_time: datetime
+    start_time: AwareDatetime  # an explicit offset is required: naive times are refused
+    end_time: AwareDatetime
     title: str | None = None
     notes: str | None = None
+
+    @model_validator(mode="after")
+    def _end_after_start(self):
+        if self.start_time is not None and self.end_time is not None:
+            if self.end_time <= self.start_time:
+                raise ValueError("end_time must be after start_time")
+        return self
 
 
 class BookingCancel(BaseModel):
@@ -39,12 +46,19 @@ class BookingCancel(BaseModel):
 
 
 class BookingModify(BaseModel):
-    start_time: datetime | None = None
-    end_time: datetime | None = None
+    start_time: AwareDatetime | None = None
+    end_time: AwareDatetime | None = None
     entity_id: UUID | None = None
     entity_type: str | None = None
     title: str | None = None
     notes: str | None = None
+
+    @model_validator(mode="after")
+    def _end_after_start(self):
+        if self.start_time is not None and self.end_time is not None:
+            if self.end_time <= self.start_time:
+                raise ValueError("end_time must be after start_time")
+        return self
 
 
 class BookingResponse(BaseModel):
