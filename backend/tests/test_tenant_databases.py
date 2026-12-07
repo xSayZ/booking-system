@@ -25,6 +25,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+import app.main as main_module
 from app.core.database import get_db
 from app.main import app, lifespan
 from app.models import BookableWindow, Booking, Resource, Room
@@ -81,6 +82,10 @@ def test_settings_from_env():
 
 
 async def test_app_refuses_to_start_without_master_secret(monkeypatch):
+    async def _read_only() -> None:  # the control-plane check needs a database
+        pass
+
+    monkeypatch.setattr(main_module, "assert_control_role_is_read_only", _read_only)
     monkeypatch.setattr(registry_module, "_registry", None)
     monkeypatch.delenv("TENANT_DB_MASTER_SECRET", raising=False)
     with pytest.raises(TenantConfigError):

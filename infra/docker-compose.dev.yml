@@ -1,3 +1,15 @@
+# Tenant DB settings shared by the app and the bootstrap job (ADR 0001). The app connects to
+# each tenant's own DB as its own role, password = HMAC(TENANT_DB_MASTER_SECRET, tenant_id).
+# The dev defaults below are NOT secrets.
+x-tenant-db: &tenant-db
+  TENANT_DB_HOST: ${TENANT_DB_HOST:-db}
+  TENANT_DB_PORT: ${TENANT_DB_PORT:-5432}
+  TENANT_DB_MASTER_SECRET: ${TENANT_DB_MASTER_SECRET:-dev-only-tenant-db-master-secret-not-for-prod}
+  CONTROL_APP_DB_PASSWORD: ${CONTROL_APP_DB_PASSWORD:-dev-only-control-app-password}
+  # Retired: the legacy shared `booking` DB is gone (P0-2c); all data lives in tenant DBs.
+  # Blank, so a DATABASE_URL left in an old infra/.env can't point a bare `alembic` at it.
+  DATABASE_URL: ""
+
 services:
   backend:
     build:
@@ -9,25 +21,44 @@ services:
       - "8000:8000"            # /api/health and /api/docs work on any host; tenant routes need a tenant host
     env_file: .env
     environment:
-      CONTROL_DATABASE_URL: ${CONTROL_DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${CONTROL_POSTGRES_DB:-booking_control}}
-      # Tenant databases (ADR 0001): the app connects to each tenant's own DB as its own role,
-      # password = HMAC(TENANT_DB_MASTER_SECRET, tenant_id). The dev default is NOT a secret.
-      TENANT_DB_HOST: ${TENANT_DB_HOST:-db}
-      TENANT_DB_PORT: ${TENANT_DB_PORT:-5432}
-      TENANT_DB_MASTER_SECRET: ${TENANT_DB_MASTER_SECRET:-dev-only-tenant-db-master-secret-not-for-prod}
-      # Only for `python -m app.tenancy provision` (creates DBs and roles); the app never uses
-      # it. In production, give it to the provisioning job only, never to the app.
-      TENANT_ADMIN_DATABASE_URL: ${TENANT_ADMIN_DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}}
+      <<: *tenant-db
+      # Runtime only: the read-only control-plane role (created by the control-plane
+      # migrations) and the tenant roles. No admin URLs in the app's environment.
+      CONTROL_DATABASE_URL: postgresql+asyncpg://control_app:${CONTROL_APP_DB_PASSWORD:-dev-only-control-app-password}@db:5432/${CONTROL_POSTGRES_DB:-booking_control}
+    depends_on:
+      tenant-bootstrap:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # One-shot, idempotent: control-plane migrations, then the `demo` tenant (create + dev seed).
+  # A no-op on a volume where they already exist. Run other lifecycle commands with it too:
+  #   docker compose -f infra/docker-compose.dev.yml run --rm tenant-bootstrap python -m app.tenancy ...
+  tenant-bootstrap:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile.dev
+    volumes:
+      - ../backend:/app
+    env_file: .env
+    environment:
+      <<: *tenant-db
+      APP_ENV: development
+      CONTROL_ADMIN_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${CONTROL_POSTGRES_DB:-booking_control}
+      # The cluster admin, connected to the built-in `postgres` maintenance DB.
+      TENANT_ADMIN_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/postgres
     depends_on:
       db:
         condition: service_healthy
       control-db-init:
         condition: service_completed_successfully
-      redis:
-        condition: service_started
-    # Control-plane schema is migrated on start (dev only). Tenant DBs:
-    # `python -m app.tenancy provision --slug demo` (creates + migrates; see CLAUDE.md).
-    command: sh -c "alembic -c alembic_control.ini upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+    command: >
+      sh -c "alembic -c alembic_control.ini upgrade head
+      && python -m app.tenancy create --slug demo --name Demo --host demo.localhost --admin-email admin@example.org
+      && { python -m app.tenancy seed-demo --slug demo
+      || { echo 'seed-demo failed. A volume from before P0-2b? Run scripts/dev-split-demo-db.sh once.' >&2; exit 1; }; }"
+    restart: "no"
 
   frontend:
     build:
@@ -49,26 +80,28 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+      # Only the built-in `postgres` DB: no shared application DB any more (P0-2c). An old
+      # .env with POSTGRES_DB=booking only matters for a fresh volume.
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
       - "5432:5432"            # Expose so you can connect with TablePlus/DBeaver
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d postgres"]
       interval: 5s
       timeout: 5s
       retries: 5
 
-  # One-shot: create the control-plane database (ADR 0001) next to the tenant data DB.
-  # Idempotent, and works on an existing volume (initdb scripts only run on an empty one).
+  # One-shot: create the control-plane database (ADR 0001) on the cluster. Idempotent, and
+  # works on an existing volume (initdb scripts only run on an empty one).
   control-db-init:
     image: postgres:16-alpine
     environment:
       PGHOST: db
       PGUSER: ${POSTGRES_USER}
       PGPASSWORD: ${POSTGRES_PASSWORD}
-      PGDATABASE: ${POSTGRES_DB}
+      PGDATABASE: postgres
       CONTROL_DB: ${CONTROL_POSTGRES_DB:-booking_control}
     depends_on:
       db:

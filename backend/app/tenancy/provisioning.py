@@ -1,14 +1,15 @@
-"""Minimal tenant database provisioning (ADR 0001 §4, §10). Used by tests and dev now;
-P0-2c wraps it in the full lifecycle CLI (create with first admin, migrate --all, export, drop).
+"""Tenant database provisioning and migration (ADR 0001 §4, §7, §10).
 
 Synchronous on purpose: it runs DDL that can't be in a transaction and drives Alembic, which
-is synchronous too. It needs an admin (superuser or CREATEDB + CREATEROLE) connection,
-`TENANT_ADMIN_DATABASE_URL`; the app itself never uses it at runtime.
+is synchronous too. Creating databases and roles needs an admin connection for the tenant's
+cluster (`admin_url_for`): `TENANT_ADMIN_DATABASE_URL` for the default cluster, and
+`TENANT_ADMIN_DATABASE_URLS` (JSON, host -> URL) for others. The app itself never uses them.
 """
 
 import base64
 import hashlib
 import hmac
+import json
 import os
 import re
 import uuid
@@ -16,6 +17,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import psycopg2
+import psycopg2.errors
 from psycopg2 import sql
 from sqlalchemy.engine import URL, make_url
 
@@ -29,6 +31,7 @@ from app.tenancy.models import PG_IDENTIFIER_PATTERN
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 _IDENT_RE = re.compile(PG_IDENTIFIER_PATTERN)
+MIN_CONTROL_APP_PASSWORD = 16
 
 
 class ProvisioningError(Exception):
@@ -59,11 +62,58 @@ def _connect(url: str | URL, database: str | None = None):
     )
 
 
+# --------------------------------------------------------------------------- configuration
+
+
 def admin_database_url() -> str:
+    """Admin URL of the default tenant cluster."""
     url = os.environ.get("TENANT_ADMIN_DATABASE_URL")
     if not url:
         raise ProvisioningError("TENANT_ADMIN_DATABASE_URL must be set to provision tenants")
     return url
+
+
+def admin_url_for(db_host: str | None, env: dict[str, str] | None = None) -> str:
+    """Admin URL for the cluster a tenant lives on. Fails clearly if none is configured."""
+    env = dict(os.environ) if env is None else env
+    default = env.get("TENANT_ADMIN_DATABASE_URL")
+    if db_host is None:
+        if not default:
+            raise ProvisioningError("TENANT_ADMIN_DATABASE_URL must be set to provision tenants")
+        return default
+    try:
+        by_host = json.loads(env.get("TENANT_ADMIN_DATABASE_URLS") or "{}")
+    except json.JSONDecodeError as exc:
+        raise ProvisioningError("TENANT_ADMIN_DATABASE_URLS must be a JSON object") from exc
+    if not isinstance(by_host, dict):
+        raise ProvisioningError("TENANT_ADMIN_DATABASE_URLS must be a JSON object")
+    if db_host in by_host:
+        return by_host[db_host]
+    if default and make_url(default).host == db_host:
+        return default
+    raise ProvisioningError(
+        f"no admin URL for cluster {db_host!r}: add it to TENANT_ADMIN_DATABASE_URLS"
+    )
+
+
+def control_admin_url() -> str:
+    """Admin (writing) URL of the control plane, for the CLI and control-plane migrations.
+    The app's runtime CONTROL_DATABASE_URL uses the read-only `control_app` role."""
+    url = os.environ.get("CONTROL_ADMIN_DATABASE_URL") or os.environ.get("CONTROL_DATABASE_URL")
+    if not url:
+        raise ProvisioningError("CONTROL_ADMIN_DATABASE_URL must be set")
+    return url
+
+
+def control_app_credentials(*, require_password: bool = True) -> tuple[str, str]:
+    """(role, password) of the app's read-only control-plane role, from the environment."""
+    role = check_identifier(os.environ.get("CONTROL_APP_DB_ROLE", "control_app"))
+    password = os.environ.get("CONTROL_APP_DB_PASSWORD", "")
+    if require_password and len(password) < MIN_CONTROL_APP_PASSWORD:
+        raise ProvisioningError(
+            f"CONTROL_APP_DB_PASSWORD must be set (at least {MIN_CONTROL_APP_PASSWORD} chars)"
+        )
+    return role, password
 
 
 def scram_sha256_verifier(
@@ -84,6 +134,9 @@ def scram_sha256_verifier(
     return f"SCRAM-SHA-256${iterations}:{b64(salt)}${b64(stored_key)}:{b64(server_key)}"
 
 
+# --------------------------------------------------------------------------- provisioning
+
+
 def provision_tenant_database(
     db: TenantDatabase,
     *,
@@ -97,17 +150,20 @@ def provision_tenant_database(
 
     Idempotent: re-running re-sets the role's password (use after rotating the master
     secret) and migrates. The role can log in, owns its database and `public` schema, and
-    is the only non-superuser with CONNECT on it. Migrations run as the tenant role.
+    is the only non-superuser with CONNECT on it (besides a non-superuser admin, which
+    becomes a member of the role). Migrations run as the tenant role.
 
     It also revokes CONNECT/TEMPORARY from PUBLIC on the cluster's non-tenant databases
     (`postgres`, the admin URL's database and `non_tenant_databases`, e.g. the control
-    plane), so a tenant role can connect to its own database only (ADR 0001 §4).
+    plane), so a tenant role can connect to its own database only (ADR 0001 §4), and then
+    verifies with `has_database_privilege` that this took effect (a non-superuser admin on a
+    managed cluster may lack the right to revoke, which Postgres only warns about).
     """
     check_identifier(db.db_name)
     check_identifier(db.db_role)
     admin = make_url(admin_url)
     if db.db_host and db.db_host != admin.host:
-        raise ProvisioningError("tenant db_host differs from TENANT_ADMIN_DATABASE_URL's host")
+        raise ProvisioningError("tenant db_host differs from the admin URL's host")
     role, name = sql.Identifier(db.db_role), sql.Identifier(db.db_name)
     verifier = scram_sha256_verifier(credentials.password_for(db.tenant_id))
     restricted = {"postgres", admin.database, *non_tenant_databases} - {None, db.db_name}
@@ -116,24 +172,53 @@ def provision_tenant_database(
     conn.autocommit = True  # CREATE DATABASE can't run in a transaction
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (db.db_role,))
-            verb = "ALTER" if cur.fetchone() else "CREATE"
             cur.execute(
-                sql.SQL(
-                    "{} ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION "
-                    "NOBYPASSRLS PASSWORD %s"
-                ).format(sql.SQL(verb), role),
-                (verifier,),
+                "SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication "
+                "OR rolbypassrls FROM pg_roles WHERE rolname = %s",
+                (db.db_role,),
             )
+            existing_role = cur.fetchone()
+            if existing_role is None:
+                cur.execute(
+                    sql.SQL(
+                        "CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION "
+                        "NOBYPASSRLS PASSWORD %s"
+                    ).format(role),
+                    (verifier,),
+                )
+            elif existing_role[0]:
+                raise ProvisioningError(f"role {db.db_role} exists with privileged attributes")
+            else:
+                # Only LOGIN + password: a non-superuser admin may not even mention SUPERUSER.
+                cur.execute(sql.SQL("ALTER ROLE {} LOGIN PASSWORD %s").format(role), (verifier,))
+            # Managed clusters (no superuser): a CREATEROLE admin only gets ADMIN OPTION on the
+            # roles it creates (PG16+), but `CREATE DATABASE ... OWNER`, `ALTER SCHEMA ...
+            # OWNER` and `drop` need it to be a member of the tenant role. Superusers needn't.
+            cur.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+            if not cur.fetchone()[0]:
+                cur.execute(sql.SQL("GRANT {} TO CURRENT_USER").format(role))
             cur.execute(
                 "SELECT datname FROM pg_database WHERE datname = ANY(%s)", (sorted(restricted),)
             )
-            for (other,) in cur.fetchall():
+            existing = [row[0] for row in cur.fetchall()]
+            for other in existing:
                 cur.execute(
-                    sql.SQL("REVOKE CONNECT, TEMPORARY ON DATABASE {} FROM PUBLIC").format(
-                        sql.Identifier(other)
-                    )
+                    "SELECT has_database_privilege('public', %s, 'CONNECT') "
+                    "OR has_database_privilege('public', %s, 'TEMPORARY')",
+                    (other, other),
                 )
+                if not cur.fetchone()[0]:
+                    continue  # already locked down (e.g. by the cluster owner)
+                try:
+                    cur.execute(
+                        sql.SQL("REVOKE CONNECT, TEMPORARY ON DATABASE {} FROM PUBLIC").format(
+                            sql.Identifier(other)
+                        )
+                    )
+                except psycopg2.errors.InsufficientPrivilege:
+                    # A non-owner admin on a managed cluster. Postgres refuses (or only warns,
+                    # if the admin holds some privilege): verify_connect_isolation reports it.
+                    pass
             cur.execute(
                 "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = %s",
                 (db.db_name,),
@@ -150,6 +235,7 @@ def provision_tenant_database(
             # Only the tenant's own role (and superusers) may connect (ADR 0001 §4).
             cur.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(name))
             cur.execute(sql.SQL("GRANT CONNECT, TEMPORARY ON DATABASE {} TO {}").format(name, role))
+            verify_connect_isolation(cur, db, existing)
     finally:
         conn.close()
 
@@ -165,16 +251,85 @@ def provision_tenant_database(
     migrate_tenant_database(tenant_db_url(db, settings, credentials), revision)
 
 
-def migrate_tenant_database(url: URL, revision: str = "head") -> None:
-    """Run the tenant Alembic history against one tenant database (as its own role)."""
-    from alembic.config import Config
+def verify_connect_isolation(cur, db: TenantDatabase, non_tenant_databases: list[str]) -> None:
+    """Raise unless PUBLIC can't connect to the tenant DB and the tenant role can't connect
+    to any of `non_tenant_databases`."""
+    problems = []
+    cur.execute("SELECT has_database_privilege('public', %s, 'CONNECT')", (db.db_name,))
+    if cur.fetchone()[0]:
+        problems.append(f"PUBLIC can still connect to {db.db_name}")
+    for other in non_tenant_databases:
+        cur.execute("SELECT has_database_privilege(%s, %s, 'CONNECT')", (db.db_role, other))
+        if cur.fetchone()[0]:
+            problems.append(f"{db.db_role} can still connect to {other}")
+    if problems:
+        raise ProvisioningError(
+            "REVOKE CONNECT did not take effect: "
+            + "; ".join(problems)
+            + ". On a managed cluster the admin may not own these databases: have their "
+            "owner run `REVOKE CONNECT, TEMPORARY ON DATABASE <db> FROM PUBLIC`, then rerun."
+        )
 
-    from alembic import command
+
+# --------------------------------------------------------------------------- migrations
+
+
+def _alembic_config(url: URL):
+    from alembic.config import Config
 
     cfg = Config()  # no ini file: don't let Alembic reconfigure the caller's logging
     cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
     cfg.attributes["tenant_url"] = url.set(drivername="postgresql+psycopg2")
-    command.upgrade(cfg, revision)
+    return cfg
+
+
+def tenant_revision(url: URL) -> str | None:
+    """The tenant database's current Alembic revision (None if unversioned)."""
+    conn = _connect(url)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.alembic_version') IS NOT NULL")
+            if not cur.fetchone()[0]:
+                return None
+            cur.execute("SELECT version_num FROM alembic_version")
+            row = cur.fetchone()
+    finally:
+        conn.close()
+    return row[0] if row else None
+
+
+def _is_downgrade(cfg, current: str | None, target: str) -> bool:
+    if target == "base" or target.startswith("-"):
+        return True
+    if target in ("head", "heads") or target.startswith("+") or current is None:
+        return False
+    from alembic.script import ScriptDirectory
+
+    script = ScriptDirectory.from_config(cfg)
+    ancestors = {rev.revision for rev in script.iterate_revisions(current, "base")}
+    return target in ancestors and target != current
+
+
+def is_tenant_downgrade(url: URL, revision: str) -> bool:
+    """Would moving this tenant database to `revision` be a downgrade?"""
+    return _is_downgrade(_alembic_config(url), tenant_revision(url), revision)
+
+
+def migrate_tenant_database(url: URL, revision: str = "head", *, allow_downgrade=False) -> None:
+    """Move one tenant database (as its own role) to `revision`: upgrades for head / newer
+    revisions, downgrades for `base`, `-N` or an ancestor of the current revision. Downgrades
+    destroy data (dropped tables and columns), so they need `allow_downgrade=True`."""
+    from alembic import command
+
+    cfg = _alembic_config(url)
+    if _is_downgrade(cfg, tenant_revision(url), revision):
+        if not allow_downgrade:
+            raise ProvisioningError(
+                f"revision {revision!r} is a downgrade, which can destroy data: refused"
+            )
+        command.downgrade(cfg, revision)
+    else:
+        command.upgrade(cfg, revision)
 
 
 def lookup_tenant_database(control_url: str, slug: str) -> TenantDatabase:

@@ -5,7 +5,9 @@ Unit tests need nothing. Tests marked `integration` need a disposable Postgres s
 - TEST_DATABASE_URL: an admin (superuser) connection. Used only to provision the two tenant
   databases below, as `TENANT_ADMIN_DATABASE_URL` is in production; tests never read tenant
   data through it.
-- TEST_CONTROL_DATABASE_URL: the control plane (ADR 0001), schema created from the models.
+- TEST_CONTROL_DATABASE_URL: the control plane (ADR 0001), as its admin. Built with the real
+  control-plane migrations, which also create the app's read-only `control_app` role; the
+  app's resolver in tests connects as that role, like in production.
 
 Two tenant databases, `tenant_a_test` and `tenant_b_test`, each with its own login role of
 the same name, are provisioned once per session through `app.tenancy.provisioning` (so they
@@ -27,7 +29,7 @@ import psycopg2
 import pytest
 from httpx import ASGITransport, AsyncClient
 from psycopg2 import sql
-from sqlalchemy import create_engine, make_url
+from sqlalchemy import make_url
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -40,10 +42,15 @@ from sqlalchemy.pool import NullPool
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 TEST_CONTROL_DATABASE_URL = os.environ.get("TEST_CONTROL_DATABASE_URL")
 TEST_MASTER_SECRET = "test-only-tenant-db-master-secret-0123456789"
+CONTROL_APP_ROLE = "control_app"
+CONTROL_APP_PASSWORD = "test-only-control-app-password"
 
-# The app reads CONTROL_DATABASE_URL at import time; point it at the test DB first.
+# The app and the control-plane migrations read these at import / run time.
 if TEST_CONTROL_DATABASE_URL:
     os.environ["CONTROL_DATABASE_URL"] = TEST_CONTROL_DATABASE_URL
+    os.environ["CONTROL_ADMIN_DATABASE_URL"] = TEST_CONTROL_DATABASE_URL
+os.environ["CONTROL_APP_DB_ROLE"] = CONTROL_APP_ROLE
+os.environ["CONTROL_APP_DB_PASSWORD"] = CONTROL_APP_PASSWORD
 
 from app.api import auth as auth_api  # noqa: E402
 from app.api import bookings as bookings_api  # noqa: E402
@@ -57,8 +64,9 @@ from app.tenancy.credentials import (  # noqa: E402
     TenantDbSettings,
     tenant_db_url,
 )
+from app.tenancy.lifecycle import LifecycleContext  # noqa: E402
 from app.tenancy.models import ControlBase, Tenant, TenantHostname  # noqa: E402
-from app.tenancy.provisioning import provision_tenant_database  # noqa: E402
+from app.tenancy.provisioning import BACKEND_DIR, provision_tenant_database  # noqa: E402
 from app.tenancy.registry import (  # noqa: E402
     TenantEngineRegistry,
     _default_engine_factory,
@@ -97,10 +105,14 @@ def _sync_url(url: str) -> str:
     return url.replace("+asyncpg", "+psycopg2")
 
 
-def _admin_exec(statements: list[sql.Composable]) -> None:
+def _admin_exec(statements: list[sql.Composable], database: str | None = None) -> None:
     u = make_url(TEST_DATABASE_URL)
     conn = psycopg2.connect(
-        host=u.host, port=u.port or 5432, user=u.username, password=u.password, dbname=u.database
+        host=u.host,
+        port=u.port or 5432,
+        user=u.username,
+        password=u.password,
+        dbname=database or u.database,
     )
     conn.autocommit = True
     try:
@@ -152,9 +164,8 @@ def _databases() -> Iterator[ProvisionedDatabases]:
     if make_url(admin_url).database == make_url(control_url).database:
         pytest.exit("TEST_CONTROL_DATABASE_URL must differ from TEST_DATABASE_URL", returncode=2)
 
-    control = create_engine(_sync_url(control_url))
-    ControlBase.metadata.drop_all(control)
-    ControlBase.metadata.create_all(control)
+    _reset_control_plane(make_url(control_url).database)
+    _control_alembic("upgrade", "head")
 
     admin = make_url(admin_url)
     settings = TenantDbSettings(
@@ -176,8 +187,42 @@ def _databases() -> Iterator[ProvisionedDatabases]:
     yield databases
 
     drop_tenant_dbs()
-    ControlBase.metadata.drop_all(control)
-    control.dispose()
+    _control_alembic("downgrade", "base")
+
+
+def _control_alembic(direction: str, revision: str) -> None:
+    from alembic.config import Config
+
+    from alembic import command
+
+    cfg = Config()  # env.py reads CONTROL_ADMIN_DATABASE_URL (set above)
+    cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic_control"))
+    getattr(command, direction)(cfg, revision)
+
+
+def _reset_control_plane(control_db: str) -> None:
+    """Remove whatever an earlier (possibly aborted) run left: schema and the app role."""
+    _require_test_name(control_db, "control-plane database")
+    role = sql.Identifier(CONTROL_APP_ROLE)
+    _admin_exec(
+        [
+            sql.SQL("DROP SCHEMA public CASCADE"),
+            sql.SQL("CREATE SCHEMA public"),
+            sql.SQL(
+                "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {r}) THEN "
+                "EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I', {db}, {r}); END IF; END $$"
+            ).format(r=sql.Literal(CONTROL_APP_ROLE), db=sql.Literal(control_db)),
+        ],
+        database=control_db,
+    )
+    _admin_exec([sql.SQL("DROP ROLE IF EXISTS {}").format(role)])
+
+
+def control_app_url() -> URL:
+    """The app's runtime control-plane URL (read-only role)."""
+    return make_url(TEST_CONTROL_DATABASE_URL).set(
+        username=CONTROL_APP_ROLE, password=CONTROL_APP_PASSWORD
+    )
 
 
 @pytest.fixture
@@ -291,18 +336,65 @@ def outbox(monkeypatch) -> list[SentLink]:
 
 
 @pytest.fixture
+async def resolver(control_sessionmaker) -> AsyncIterator[TenantResolver]:
+    """The app's resolver, reading the control plane as the read-only `control_app` role."""
+    engine = create_async_engine(control_app_url(), poolclass=NullPool)
+    yield TenantResolver(async_sessionmaker(engine, expire_on_commit=False))
+    await engine.dispose()
+
+
+@pytest.fixture
 async def client(
-    control_sessionmaker: async_sessionmaker[AsyncSession],
+    resolver: TenantResolver,
     registry: RecordingRegistry,
     fake_redis: FakeRedis,
     outbox: list[SentLink],
 ) -> AsyncIterator[AsyncClient]:
-    resolver = TenantResolver(control_sessionmaker)
     app.dependency_overrides[get_tenant_resolver] = lambda: resolver
     app.dependency_overrides[get_engine_registry] = lambda: registry
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
     app.dependency_overrides.clear()
+
+
+class Output(list):
+    """Collects lifecycle output lines (`ctx.out`)."""
+
+    def __call__(self, line: str) -> None:
+        self.append(line)
+
+
+@pytest.fixture
+def lifecycle_ctx(
+    _databases: ProvisionedDatabases, control_sessionmaker
+) -> Iterator[LifecycleContext]:
+    """Lifecycle context on the test cluster. Tenant databases it creates (names must end in
+    'test') are dropped afterwards; control-plane rows go with `control_sessionmaker`."""
+    ctx = LifecycleContext(
+        control_admin_url=TEST_CONTROL_DATABASE_URL,
+        settings=_databases.settings,
+        credentials=_databases.credentials,
+        admin_url_for=lambda host: _databases.admin_url,
+        non_tenant_databases=(_databases.control_db,),
+        out=Output(),
+        env={"APP_ENV": "development"},
+    )
+    yield ctx
+    u = make_url(TEST_DATABASE_URL)
+    conn = psycopg2.connect(
+        host=u.host, port=u.port or 5432, user=u.username, password=u.password, dbname=u.database
+    )
+    try:
+        with conn.cursor() as cur:
+            cur.execute(r"SELECT datname FROM pg_database WHERE datname LIKE 'tenant\_%'")
+            created = [r[0] for r in cur.fetchall() if r[0] not in TENANT_SLOTS]
+            cur.execute(r"SELECT rolname FROM pg_roles WHERE rolname LIKE 'tenant\_%'")
+            created += [r[0] for r in cur.fetchall() if r[0] not in TENANT_SLOTS]
+    finally:
+        conn.close()
+    created = tuple(sorted({n for n in created if n.endswith("test")}))
+    if created:
+        drop_tenant_dbs(created)
 
 
 def host_for(tenant_id: uuid.UUID) -> str:

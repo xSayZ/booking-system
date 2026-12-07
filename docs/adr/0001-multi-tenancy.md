@@ -44,7 +44,7 @@ which tenants exist.
 6. **Connection pooling:** small per-tenant pools (e.g. size 2, overflow 3) with an LRU cap on
    open engines, plus PgBouncer (transaction mode) in front of the cluster before ~50 tenants.
 7. **Migrations:** one Alembic history, applied to every tenant DB by a runner
-   (`python -m app.tenancy.migrate --all`). The release step fails if any tenant fails. Tenants
+   (`python -m app.tenancy migrate --all`). The release step fails if any tenant fails. Tenants
    are briefly on different versions during a rollout, so migrations must be
    **expand/contract** (backwards compatible with the previous app version). The control plane
    has its own separate Alembic history.
@@ -110,13 +110,53 @@ which tenants exist.
   by provisioning, never by the app), then runs the tenant Alembic history as the tenant
   role. Idempotent; re-running re-sets the password.
 - **Migrations.** `alembic -x tenant=<slug> …` targets one tenant DB (looked up in the
-  control plane). A bare `alembic …` still targets `DATABASE_URL` as the dev/default DB.
-  P0-2c must: add `migrate --all` (per-tenant report, non-zero exit on any failure), make a
-  bare `alembic upgrade` without a tenant refuse to run outside dev, and run CI over ≥ 2
-  tenant DBs including the round-trip.
+  control plane). `migrate --all`, the bare-`alembic` refusal and the CI loop came in P0-2c
+  (below).
 - **`instance_id` is gone** from tenant tables (migration `d2b0_drop_instance_id`, a contract
   step: pre-P0-2b app versions can't run against it). `instance_config` is now the tenant's
   single settings row (`id = 1`).
+
+## Tenant lifecycle (added in P0-2c)
+- **CLI** `python -m app.tenancy` (operators only; README → "Operating tenants"): `create`
+  (register as `provisioning` → DB + role → migrate → settings row → first admin → `active`;
+  resumable), `migrate --all | --tenant` (every status, one by one, per-tenant report,
+  non-zero exit if any failed), `suspend`/`activate`, `export`, `drop`, plus the building
+  blocks `register`/`provision` and dev-only `seed-demo`. Output: IDs, slugs, host and
+  database names only. DB errors are printed as class, SQLSTATE and object names, never
+  message text (both DETAIL and the primary message can contain row values).
+- **Downgrades destroy data**, so `migrate` refuses any target below a tenant's current
+  revision (`-N`, an ancestor, `base`) before touching any tenant, unless
+  `--allow-downgrade`; `base` is refused outside `APP_ENV=development` even then.
+  `migrate_tenant_database` has the same guard, so `provision --revision` can't downgrade.
+- **Status `provisioning`** (control-plane migration c0a3): never resolved, so a half-created
+  tenant is never served.
+- **Bare `alembic`** (no `-x tenant`) refuses unless `APP_ENV=development` and an explicit
+  `DATABASE_URL` (scratch DB for autogenerate). The shared `booking` dev DB is retired; dev
+  compose provisions a `demo` tenant like any other.
+- **Control plane access.** The app connects as `control_app` (c0a3): LOGIN, no other
+  attributes, CONNECT + SELECT on `tenants`/`tenant_hostnames` only. It refuses to start if
+  its role is privileged or can write either table. The migration refuses to adopt an
+  existing privileged or tenant role as `CONTROL_APP_DB_ROLE`, and its downgrade drops the
+  role only if the migration created it (role comment marker). The CLI and control-plane migrations use
+  `CONTROL_ADMIN_DATABASE_URL`. New control-plane tables need an explicit grant to be read.
+- **Clusters.** Admin URL per cluster: `TENANT_ADMIN_DATABASE_URL` (default cluster) and
+  `TENANT_ADMIN_DATABASE_URLS` (`{db_host: url}`); `create --db-host` places a tenant.
+- **Non-superuser admins** (managed clusters) need `CREATEDB CREATEROLE`. They grant
+  themselves membership in each tenant role (PG16 only gives them ADMIN OPTION, which isn't
+  enough to own or drop its database). REVOKEs they can't perform are tolerated, but
+  provisioning then verifies with `has_database_privilege` that `PUBLIC` can't connect to
+  the tenant DB and the tenant role can't connect to `postgres`, the admin DB or the control
+  plane, and fails with the list of offenders otherwise. Any other non-superuser role
+  (metrics, backups) needs an explicit `GRANT CONNECT`.
+- **Export** (exit plan): one UTF-8 CSV per table, ordered by primary key, values rendered
+  with pinned settings (UTC, ISO dates), plus `manifest.json` (tenant, revision, row counts,
+  SHA-256 per file). One REPEATABLE READ snapshot, as the tenant role. Files are mode 0600.
+- **Drop** needs `--confirm <slug>`, a `suspended` (or never-served `provisioning`) tenant
+  and a verified export (or `--no-export-i-understand`). It freezes the DB (revokes the
+  tenant role's CONNECT, ends its sessions with `pg_terminate_backend(pid, 5000)` and checks
+  none are left, so no commit can land after the comparison's snapshot), re-hashes the live
+  data and compares it with the manifest, and only then drops DB, role, hostnames and the
+  tenant row. On any failure it restores CONNECT and stops.
 
 ## Alternatives considered
 - *Shared schema + `instance_id` + Row-Level Security:* cheapest to run, but isolation depends
