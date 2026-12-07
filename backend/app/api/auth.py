@@ -8,10 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.users import user_profile
 from app.core.database import get_db
 from app.core.dependencies import require_role
-from app.core.email import send_magic_link
 from app.core.rate_limit import limit_magic_link_requests
 from app.core.redis import redis_client
-from app.core.security import generate_magic_token
+from app.core.security import magic_link_key
 from app.core.sessions import (
     clear_session_cookie,
     create_session,
@@ -20,17 +19,12 @@ from app.core.sessions import (
     set_session_cookie,
 )
 from app.models.user import User
-from app.tenancy.resolver import ResolvedTenant, get_tenant, public_base_url
+from app.tenancy.resolver import ResolvedTenant, get_tenant
+from app.workers.enqueue import enqueue_magic_link
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
-MAGIC_LINK_EXPIRE = 60 * 15  # 15 minutes in seconds
 GENERIC_RESPONSE = {"message": "If that email exists, a link has been sent"}
-
-
-def magic_link_key(tenant_id: UUID, token: str) -> str:
-    """Redis key for a magic-link token, scoped to the tenant it was issued on (ADR 0001)."""
-    return f"t:{tenant_id}:magic:{token}"
 
 
 class MagicLinkRequest(BaseModel):
@@ -60,15 +54,10 @@ async def request_magic_link(
     result = await db.execute(select(User).where(User.email == payload.email))
     user = result.scalar_one_or_none()
 
-    if not user:
-        # Don't reveal whether email exists — always return same response
-        return GENERIC_RESPONSE
-
-    token = generate_magic_token()
-    await redis_client.setex(magic_link_key(tenant.id, token), MAGIC_LINK_EXPIRE, str(user.id))
-
-    await send_magic_link(to=user.email, token=token, base_url=public_base_url(tenant))
-
+    # Known or not, queue the job and return: the worker issues the token and sends the
+    # mail (ADR 0004), so the response neither waits for SMTP nor differs in timing or
+    # content for an unknown address (its job, with no user, does nothing).
+    await enqueue_magic_link(tenant, user.id if user else None)
     return GENERIC_RESPONSE
 
 

@@ -32,7 +32,12 @@ APP_DIR = Path(__file__).resolve().parents[1] / "app"
 
 STRONG_KEY = "k" * 32
 STRONG_MASTER = "m" * 32
-STRONG = {"SECRET_KEY": STRONG_KEY, "TENANT_DB_MASTER_SECRET": STRONG_MASTER}
+# Production also needs SMTP_HOST (P0-9: magic link is the only login).
+STRONG = {
+    "SECRET_KEY": STRONG_KEY,
+    "TENANT_DB_MASTER_SECRET": STRONG_MASTER,
+    "SMTP_HOST": "smtp.example.se",
+}
 DEV = {"APP_ENV": "development"}
 # Dev defaults published in this repo (code, infra/.env.example, compose): production refuses them.
 OLD_DEFAULT_KEY = "change-me-in-production"  # gitleaks:allow
@@ -133,14 +138,15 @@ def test_dev_secret_key_cannot_be_used_in_production_even_without_startup(monkey
         ({"SMTP_HOST": "smtp.example.se", "SMTP_STARTTLS": "false"}, True),
         ({"SMTP_HOST": "smtp.example.se", "SMTP_STARTTLS": "true"}, False),
         ({"SMTP_HOST": "smtp.example.se"}, False),  # on by default
-        ({"SMTP_STARTTLS": "false"}, False),  # no SMTP at all: nothing is sent
+        ({"SMTP_STARTTLS": "false", "SMTP_USE_TLS": "true"}, False),  # implicit TLS
+        ({"SMTP_HOST": "", "SMTP_STARTTLS": "false", "ALLOW_NO_SMTP": "true"}, False),  # no mail
         ({**DEV, "SMTP_HOST": "mailhog", "SMTP_STARTTLS": "false"}, False),
     ],
 )
 def test_production_refuses_smtp_without_starttls(env, refused):
     """Magic links are bearer credentials: production never sends them in plaintext."""
     problems = _problems({**STRONG, **env})
-    expected = ["SMTP_STARTTLS must be on in production"] if refused else []
+    expected = ["SMTP_STARTTLS must be on in production (or SMTP_USE_TLS)"] if refused else []
     assert problems == expected
 
 
@@ -186,6 +192,7 @@ async def test_app_refuses_to_boot_in_production_with_a_default_secret(monkeypat
     monkeypatch.delenv("APP_ENV", raising=False)
     monkeypatch.setenv("SECRET_KEY", ENV_EXAMPLE_KEY)
     monkeypatch.setenv("TENANT_DB_MASTER_SECRET", STRONG_MASTER)
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.se")
     with pytest.raises(ConfigError, match="SECRET_KEY is a development default"):
         async with lifespan(main_module.app):
             pass

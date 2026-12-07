@@ -9,7 +9,9 @@ docker compose -f infra/docker-compose.dev.yml up
 # app http://demo.localhost:3000 · API docs http://localhost:8000/api/docs · mail http://localhost:8025
 ```
 `up` creates and seeds a `demo` tenant (service `tenant-bootstrap`, idempotent). The tenant
-comes from the host name, so plain `http://localhost:3000` gets 404s from the API.
+comes from the host name, so plain `http://localhost:3000` gets 404s from the API. Sign in
+with a magic link (e.g. `admin@example.org`); the `worker` service (Celery) sends it to
+Mailhog. Restart `worker` after changing backend code (it has no hot reload).
 
 | Doc | |
 |---|---|
@@ -42,13 +44,17 @@ The backend reads all configuration from environment variables into one `Setting
 | `TENANT_DB_HOST`, `TENANT_DB_PORT`, `TENANT_DB_MAX_ENGINES` | `db`, `5432`, `50` | Default tenant cluster and engine LRU cap |
 | `BASE_URL` | `http://localhost:3000` | Scheme and port of links in emails (the host is always the tenant's) |
 | `CORS_ORIGINS` | empty | Comma-separated origins allowed cross-origin with credentials. `*` is refused. Empty means same-origin only (ADR 0001) |
-| `REDIS_URL` | `redis://redis:6379` | |
-| `SMTP_HOST`, `SMTP_PORT` | empty, `587` | Without `SMTP_HOST`, no email is sent and only a notice (no recipient or content) is logged |
-| `SMTP_STARTTLS` | `true` | Production refuses `false` when `SMTP_HOST` is set (magic links are bearer credentials). Dev compose sets `false` (Mailhog has no TLS) |
+| `REDIS_URL` | `redis://redis:6379` | Sessions, locks, rate limits, and the Celery broker for background jobs ([ADR 0004](docs/adr/0004-background-jobs.md)) |
+| `SMTP_HOST`, `SMTP_PORT` | empty, `587` | Email is sent by the Celery worker. Production refuses to start without `SMTP_HOST` (magic link is the only login) unless `ALLOW_NO_SMTP=true`. Without it (dev, or the opt-out), no email is sent and only a notice (no recipient or content) is logged |
+| `ALLOW_NO_SMTP` | `false` | Explicit opt-out: production starts without `SMTP_HOST`. Nobody can then log in by magic link |
+| `SMTP_STARTTLS` | `true` | Production refuses `false` when `SMTP_HOST` is set (magic links are bearer credentials), unless `SMTP_USE_TLS` is on. Dev compose sets `false` (Mailhog has no TLS) |
+| `SMTP_USE_TLS` | `false` | Implicit TLS from the first byte (SMTPS, usually `SMTP_PORT=465`) instead of STARTTLS |
 | `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | empty, empty, `noreply@example.com` | Without a user, no SMTP AUTH is attempted |
 
-The app checks these at startup and refuses to boot on a problem, naming the variable but
-never its value. SQL statement logging (`echo`) is always off, because it would log personal
+The API and the worker (`celery -A app.workers.celery_app worker`) take the same variables.
+Both check them at startup and refuse to boot on a problem, naming the variable but
+never its value. SMTP failures are retried with backoff and logged by error class only,
+never with the recipient. SQL statement logging (`echo`) is always off, because it would log personal
 data. The tenancy CLI also reads `CONTROL_ADMIN_DATABASE_URL`, `TENANT_ADMIN_DATABASE_URL[S]`
 (below), and a bare `alembic` reads `DATABASE_URL` (development only).
 
