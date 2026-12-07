@@ -9,7 +9,7 @@ ARG NUXT_API_BASE=/
 ENV NUXT_API_BASE=$NUXT_API_BASE
 RUN npm run generate
 
-FROM nginxinc/nginx-unprivileged:1.27-alpine
+FROM nginxinc/nginx-unprivileged:1.31-alpine
 COPY --from=build /app/.output/public /usr/share/nginx/html
 # SPA fallback: unknown paths serve index.html
 RUN printf 'server {\n  listen 8080;\n  root /usr/share/nginx/html;\n  location / { try_files $uri $uri/index.html /index.html; }\n}\n' \
