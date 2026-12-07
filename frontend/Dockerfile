@@ -1,5 +1,5 @@
 # Production image: the app is an SPA (ssr: false), so it's served as static files.
-FROM node:22-alpine AS build
+FROM node:25-alpine AS build
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --no-audit --no-fund
