@@ -49,16 +49,21 @@ check. Admins review bookings (`admin_status`: pending_review, acknowledged or f
 
 ## Commands
 ```bash
-# Dev stack
+# Dev stack: open http://demo.localhost:3000 (tenant = Host header; plain localhost → API 404s)
 cp infra/.env.example infra/.env && docker compose -f infra/docker-compose.dev.yml up
+# once per fresh DB: map demo.localhost to an existing instance_id in the control plane
+docker compose -f infra/docker-compose.dev.yml exec backend \
+  python -m app.tenancy register --slug demo --host demo.localhost --instance-id <instance_id>
 
 # Backend checks (same as CI)
 cd backend
 pip install -r requirements.txt -r requirements-dev.txt
 ruff check . && ruff format --check .
 pytest                                   # unit only
-TEST_DATABASE_URL=postgresql+asyncpg://test:test@localhost:55432/test pytest   # + integration
-alembic upgrade head && alembic check    # migrations match models
+TEST_DATABASE_URL=postgresql+asyncpg://test:test@localhost:55432/test \
+TEST_CONTROL_DATABASE_URL=postgresql+asyncpg://test:test@localhost:55432/control_test pytest  # + integration
+alembic upgrade head && alembic check    # tenant schema matches models
+alembic -c alembic_control.ini upgrade head && alembic -c alembic_control.ini check  # control plane
 
 # Frontend checks (same as CI)
 cd frontend && npm ci && npx nuxi typecheck && npm run generate
@@ -69,7 +74,8 @@ pytest, e.g. `scripts/ci-backend.sh -k admin`. Frontend in Docker:
 `docker run --rm -v "$(pwd -W)/frontend:/src:ro" node:22-alpine sh -c 'cp -r /src /w && cd /w && npm ci && npx nuxi typecheck && npm run generate'`
 (Git Bash: prefix with `MSYS_NO_PATHCONV=1`).
 
-Throwaway test DB: `docker run -d --rm --name booking-testdb -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=test -p 55432:5432 postgres:16-alpine`
+Throwaway test DB: `docker run -d --rm --name booking-testdb -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=test -p 55432:5432 postgres:16-alpine`,
+then `docker exec booking-testdb createdb -U test control_test` for the control plane.
 
 ## Git & CI
 - Branch per roadmap item (`sec/P0-1-admin-roles`). Use Conventional Commits that mention the item ID.

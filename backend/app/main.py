@@ -1,5 +1,4 @@
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
@@ -21,13 +20,8 @@ app = FastAPI(
     swagger_ui_parameters={"persistAuthorization": True},
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# No CORS: the browser reaches the API same-origin via the tenant's host (`/api` is
+# proxied by the Nuxt dev server / nginx with the original Host header). See ADR 0001.
 
 app.include_router(auth_router)
 app.include_router(users_router)
@@ -42,4 +36,5 @@ app.include_router(admin_router)
 
 @app.get("/api/health")
 async def health():
+    # Tenantless on purpose: works on any host (load balancer / uptime checks).
     return {"status": "ok"}

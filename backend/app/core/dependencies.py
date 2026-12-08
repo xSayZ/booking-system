@@ -1,6 +1,7 @@
 from collections.abc import Awaitable, Callable
 from functools import cache
 from typing import Literal
+from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.models.user import User
+from app.tenancy.resolver import ResolvedTenant, get_tenant
 
 bearer_scheme = HTTPBearer()
 
@@ -19,28 +21,36 @@ Role = Literal["user", "admin", "super_admin"]
 _ROLE_RANK: dict[str, int] = {"user": 0, "admin": 1, "super_admin": 2}
 
 
+def _invalid_token() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or expired token",
+    )
+
+
 async def get_current_user(
+    # Declared first: an unknown or suspended host is a 404 before any auth check.
+    tenant: ResolvedTenant = Depends(get_tenant),
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    token = credentials.credentials
-    payload = decode_access_token(token)
+    payload = decode_access_token(credentials.credentials)
 
-    if not payload:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token",
-        )
+    # Tokens are bound to the tenant they were issued on (ADR 0001 §2).
+    if not payload or payload.get("tid") != str(tenant.id):
+        raise _invalid_token()
 
-    user_id = payload.get("user_id")
+    try:
+        user_id = UUID(str(payload.get("user_id")))
+    except ValueError:
+        raise _invalid_token() from None
+
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
 
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found",
-        )
+    # Defence in depth: the user row must also belong to the resolved tenant.
+    if not user or user.instance_id != tenant.id:
+        raise _invalid_token()
 
     return user
 

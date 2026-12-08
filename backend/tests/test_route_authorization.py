@@ -17,6 +17,7 @@ from starlette.routing import BaseRoute, Route
 
 from app.core.dependencies import get_current_user, has_role, require_role
 from app.main import app
+from app.tenancy.resolver import get_tenant
 
 # Keep these lists SMALL. Each entry is intentionally unauthenticated.
 # API routes are allowlisted per (method, path): another method on the same path is NOT public.
@@ -172,6 +173,43 @@ def test_enumeration_detects_missing_requirements():
     assert "GET /api/admin/open: admin route must not be on the public allowlist" in (
         allowlisted_admin
     )
+
+
+# Routes that work on any host, without a resolved tenant (ADR 0001 §3). Keep this tiny.
+TENANTLESS_API_ROUTES = frozenset({("GET", "/api/health")})
+
+
+def _tenantless_violations(routes: Iterable[BaseRoute]) -> list[str]:
+    problems = []
+    for route in routes:
+        if not isinstance(route, APIRoute):
+            continue  # docs pages: no handlers of ours, no tenant data
+        for method in sorted(route.methods):
+            if (method, route.path) in TENANTLESS_API_ROUTES:
+                continue
+            if not any(call is get_tenant for call in _calls(route.dependant)):
+                problems.append(f"{method} {route.path}: route without get_tenant")
+    return problems
+
+
+def test_every_tenant_route_resolves_the_tenant():
+    """Every API route except the tenantless allowlist depends on `get_tenant`, so an
+    unknown or suspended host is a 404 there (and P0-2b's `get_db` can rely on it)."""
+    assert _tenantless_violations(app.routes) == []
+
+
+def test_tenant_enumeration_detects_missing_dependency():
+    fake = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+
+    async def handler():
+        return {}
+
+    async def user_handler(user=Depends(get_current_user)):
+        return {}
+
+    fake.add_api_route("/api/no-tenant", handler)
+    fake.add_api_route("/api/via-user", user_handler)
+    assert _tenantless_violations(fake.routes) == ["GET /api/no-tenant: route without get_tenant"]
 
 
 def test_require_role_rejects_unknown_roles():

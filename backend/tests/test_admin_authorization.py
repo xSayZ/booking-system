@@ -37,8 +37,11 @@ async def test_plain_user_gets_403_on_every_admin_route(
 
 
 @pytest.mark.parametrize(("method", "path"), ADMIN_ROUTES)
-async def test_unauthenticated_request_rejected_on_every_admin_route(client, method, path):
-    r = await client.request(method, _concrete(path), json={})
+async def test_unauthenticated_request_rejected_on_every_admin_route(
+    client, make_tenant, method, path
+):
+    tenant = await make_tenant()
+    r = await client.request(method, _concrete(path), headers={"Host": tenant.host}, json={})
     assert r.status_code in (401, 403)
 
 

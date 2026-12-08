@@ -9,6 +9,7 @@ from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_role
 from app.models.location import Location
 from app.models.user import User
+from app.tenancy.resolver import ResolvedTenant, get_tenant
 
 router = APIRouter(tags=["locations"])
 
@@ -43,14 +44,12 @@ async def get_locations(
 @router.post("/api/admin/locations", response_model=LocationResponse)
 async def create_location(
     payload: LocationCreate,
+    tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    import os
-
-    instance_id = os.environ.get("INSTANCE_ID", "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11")
     location = Location(
-        instance_id=instance_id,
+        instance_id=tenant.id,
         name=payload.name,
         address=payload.address,
         timezone=payload.timezone,
