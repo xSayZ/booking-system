@@ -1,11 +1,13 @@
-from datetime import UTC, date, datetime, time
+from datetime import UTC, datetime, tzinfo
 from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.availability import bookable_slot, windows_for_day
 from app.core.dependencies import has_role
+from app.core.timezones import as_utc, entity_timezone
 from app.models.bookable_window import BookableWindow
 from app.models.booking import Booking
 from app.models.location import Location
@@ -15,7 +17,9 @@ from app.models.user import User
 
 
 def lock_key(tenant_id: UUID, entity_id: UUID, start: datetime, end: datetime) -> str:
-    """Redis lock key for a slot, prefixed with the tenant (ADR 0001)."""
+    """Redis lock key for a slot, prefixed with the tenant (ADR 0001). Times are in UTC, so
+    an instant gets the same key whatever offset it was sent with."""
+    start, end = as_utc(start), as_utc(end)
     return f"t:{tenant_id}:lock:{entity_id}:{start.isoformat()}:{end.isoformat()}"
 
 
@@ -66,42 +70,48 @@ async def get_active_booking_count(db: AsyncSession, user_id: UUID) -> int:
     return result.scalar_one()
 
 
+def match_window(
+    windows: list[BookableWindow],
+    start: datetime,
+    end: datetime,
+    tz: tzinfo,
+) -> BookableWindow | None:
+    """The window whose slot is exactly `start`–`end` (aware), or None.
+
+    The local day is the one `start` falls on in `tz`. Slots are built with the same
+    `windows_for_day` + `bookable_slot` as availability colouring, so the two always agree.
+    Empty or inverted slots (DST gap, overnight) never match.
+    """
+    start, end = as_utc(start), as_utc(end)
+    if end <= start:
+        return None
+    day = start.astimezone(tz).date()
+    for window in windows_for_day(windows, day):
+        if bookable_slot(day, window, tz) == (start, end):
+            return window
+    return None
+
+
 async def get_matching_window(
     db: AsyncSession,
     entity_id: UUID,
     entity_type: str,
-    booking_date: date,
-    start_time: time,
-    end_time: time,
+    start: datetime,
+    end: datetime,
 ) -> BookableWindow | None:
     """
-    Find a bookable window that exactly matches the requested
-    start_time and end_time on the given date.
+    Find a bookable window that exactly matches the requested (aware) start and end,
+    in the timezone of the entity's location.
     """
-    day_of_week = booking_date.weekday()
-
     result = await db.execute(
         select(BookableWindow).where(
             BookableWindow.entity_id == entity_id,
             BookableWindow.entity_type == entity_type,
-            BookableWindow.start_time == start_time,
-            BookableWindow.end_time == end_time,
         )
     )
-    windows = result.scalars().all()
-
-    for window in windows:
-        if window.day_of_week and day_of_week not in window.day_of_week:
-            continue
-        if window.valid_from and booking_date < window.valid_from:
-            continue
-        if window.valid_until and booking_date > window.valid_until:
-            continue
-        if window.blackout_dates and booking_date in window.blackout_dates:
-            continue
-        return window
-
-    return None
+    windows = list(result.scalars().all())
+    tz = await entity_timezone(db, entity_id, entity_type)
+    return match_window(windows, start, end, tz)
 
 
 async def _has_conflict(
@@ -141,18 +151,13 @@ async def create_booking(
     title: str | None = None,
     notes: str | None = None,
 ) -> Booking:
-    # 0. The entity must exist, at this location.
+    # 0. The entity must exist, at this location. Times are aware UTC from here on, so the
+    # lock key and the stored values don't depend on the offset the client sent.
     await require_tenant_entity(db, entity_id, entity_type, location_id)
+    start_time, end_time = as_utc(start_time), as_utc(end_time)
 
     # 1. Validate window BEFORE acquiring lock (read-only, safe outside lock)
-    window = await get_matching_window(
-        db,
-        entity_id=entity_id,
-        entity_type=entity_type,
-        booking_date=start_time.date(),
-        start_time=start_time.time(),
-        end_time=end_time.time(),
-    )
+    window = await get_matching_window(db, entity_id, entity_type, start_time, end_time)
     if not window:
         raise HTTPException(
             status_code=400,
@@ -250,8 +255,11 @@ async def admin_modify_booking(
     if booking.status == "cancelled":
         raise HTTPException(status_code=400, detail="Cannot modify a cancelled booking")
 
-    start = new_start_time or booking.start_time
-    end = new_end_time or booking.end_time
+    start = as_utc(new_start_time or booking.start_time)
+    end = as_utc(new_end_time or booking.end_time)
+    if end <= start:
+        # Only one bound may have changed, so the request schema can't catch this.
+        raise HTTPException(status_code=422, detail="end_time must be after start_time")
     entity_id = new_entity_id or booking.entity_id
     entity_type = new_entity_type or booking.entity_type
 
@@ -262,14 +270,7 @@ async def admin_modify_booking(
     time_changed = new_start_time or new_end_time or new_entity_id
 
     if time_changed:
-        window = await get_matching_window(
-            db,
-            entity_id=entity_id,
-            entity_type=entity_type,
-            booking_date=start.date(),
-            start_time=start.time(),
-            end_time=end.time(),
-        )
+        window = await get_matching_window(db, entity_id, entity_type, start, end)
         if not window:
             raise HTTPException(
                 status_code=400,

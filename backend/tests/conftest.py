@@ -458,7 +458,8 @@ async def make_tenant(
             )
         session = AsyncSession(tenant_engines[database.db_name], expire_on_commit=False)
         sessions.append(session)
-        location = Location(name=f"{name} HQ", active=True)
+        # UTC, so window times in tests are UTC times (P0-5: windows are location-local).
+        location = Location(name=f"{name} HQ", timezone="UTC", active=True)
         session.add(location)
         await session.commit()
         return TenantFixture(database.tenant_id, location, session, database)

@@ -1,12 +1,13 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_role
+from app.core.timezones import parse_timezone
 from app.models.location import Location
 from app.models.user import User
 
@@ -27,7 +28,14 @@ class LocationResponse(BaseModel):
 class LocationCreate(BaseModel):
     name: str
     address: str | None = None
-    timezone: str | None = None
+    timezone: str | None = None  # IANA name, e.g. "Europe/Stockholm"; None = tenant default
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_timezone(cls, value: str | None) -> str | None:
+        if value is not None and parse_timezone(value) is None:
+            raise ValueError("unknown IANA timezone")
+        return value
 
 
 @router.get("/api/locations", response_model=list[LocationResponse])
