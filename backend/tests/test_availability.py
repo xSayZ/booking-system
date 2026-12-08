@@ -9,7 +9,7 @@ import pytest
 
 from app.core.availability import _day_status, bookable_slot, windows_for_day
 from app.core.booking_engine import lock_key, match_window
-from app.core.timezones import as_utc, local_days_utc, slot_utc
+from app.core.timezones import as_utc, local_days_utc, local_to_utc, slot_utc
 
 MONDAY = date(2026, 3, 2)
 TUESDAY = date(2026, 3, 3)
@@ -182,10 +182,10 @@ class TestEmptyOrInvertedSlots:
         [
             # 02:00 doesn't exist (fold=0 → +01 → 01:00Z); 03:00 CEST is 01:00Z: empty.
             (time(2), time(3), (_utc(2026, 3, 29, 1), _utc(2026, 3, 29, 1))),
-            # 02:30 → 01:30Z; 03:15 CEST → 01:15Z: inverted.
-            (time(2, 30), time(3, 15), (_utc(2026, 3, 29, 1, 30), _utc(2026, 3, 29, 1, 15))),
+            # Both ends in the gap: both clip to the transition instant, 01:00Z: empty.
+            (time(2, 15), time(2, 45), (_utc(2026, 3, 29, 1), _utc(2026, 3, 29, 1))),
         ],
-        ids=["02:00-03:00", "02:30-03:15"],
+        ids=["02:00-03:00", "02:15-02:45"],
     )
     def test_window_in_the_spring_gap_is_not_bookable_or_counted(self, start, end, utc_slot):
         gap = window(start, end)
@@ -199,8 +199,42 @@ class TestEmptyOrInvertedSlots:
         eight = (_utc(2026, 3, 29, 6), _utc(2026, 3, 29, 7))
         assert _day_status([gap, real], {utc_slot, eight}, SPRING, STOCKHOLM) == "red"
         assert _day_status([gap, real], {utc_slot}, SPRING, STOCKHOLM) == "green"
-        # The same window on an ordinary day is a normal one-hour (or 45-minute) slot.
+        # The same window on an ordinary day is a normal one-hour (or 30-minute) slot.
         assert bookable_slot(SPRING - timedelta(days=1), gap, STOCKHOLM) is not None
+
+    @pytest.mark.parametrize(
+        ("start", "end", "utc_slot"),
+        [
+            # 02:30 doesn't exist: clipped to 03:00 CEST (01:00Z), not shifted to 03:30.
+            (time(2, 30), time(4), (_utc(2026, 3, 29, 1), _utc(2026, 3, 29, 2))),
+            (time(2, 30), time(3, 15), (_utc(2026, 3, 29, 1), _utc(2026, 3, 29, 1, 15))),
+            # 02:30 as an end: clipped to 02:00 CET (also 01:00Z), not stretched to 03:30.
+            (time(1, 30), time(2, 30), (_utc(2026, 3, 29, 0, 30), _utc(2026, 3, 29, 1))),
+        ],
+        ids=["02:30-04:00", "02:30-03:15", "01:30-02:30"],
+    )
+    def test_window_partly_in_the_spring_gap_is_clipped(self, start, end, utc_slot):
+        partial = window(start, end)
+        assert bookable_slot(SPRING, partial, STOCKHOLM) == utc_slot
+        assert match_window([partial], *utc_slot, STOCKHOLM) is partial
+        assert _day_status([partial], {utc_slot}, SPRING, STOCKHOLM) == "red"
+        # The old fold=0 reading (the gap time at the pre-change offset) is not the slot.
+        unclipped = tuple(
+            datetime.combine(SPRING, t, tzinfo=STOCKHOLM).astimezone(UTC) for t in (start, end)
+        )
+        assert unclipped != utc_slot
+        assert match_window([partial], *unclipped, STOCKHOLM) is None
+
+    def test_clipping_is_the_transition_instant_in_other_zones(self):
+        # New York springs forward at 02:00 EST (07:00Z) on 14 March 2027; Lord Howe by 30
+        # minutes at 02:00 local (15:30Z the day before) on 3 October 2027.
+        new_york = ZoneInfo("America/New_York")
+        assert local_to_utc(date(2027, 3, 14), time(2, 30), new_york) == _utc(2027, 3, 14, 7)
+        lord_howe = ZoneInfo("Australia/Lord_Howe")
+        assert local_to_utc(date(2027, 10, 3), time(2, 15), lord_howe) == _utc(2027, 10, 2, 15, 30)
+        # An existing time is unaffected, a repeated one still takes its first occurrence.
+        assert local_to_utc(AUTUMN, time(2, 30), STOCKHOLM) == _utc(2026, 10, 25, 0, 30)
+        assert local_to_utc(SPRING, time(3), STOCKHOLM) == _utc(2026, 3, 29, 1)
 
     def test_overnight_window_is_not_bookable(self):
         overnight = window(time(22), time(6))

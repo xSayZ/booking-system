@@ -1,21 +1,29 @@
+import logging
+from contextlib import nullcontext
 from datetime import UTC, datetime, tzinfo
 from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import exists, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.availability import bookable_slot, windows_for_day
 from app.core.dependencies import has_role
 from app.core.timezones import as_utc, entity_timezone
 from app.models.bookable_window import BookableWindow
-from app.models.booking import Booking
+from app.models.booking import BOOKING_OVERLAP_CONSTRAINT, Booking
 from app.models.location import Location
 from app.models.resource import Resource
 from app.models.room import Room
 from app.models.user import User
 from app.tenancy.resolver import ResolvedTenant
 from app.workers.enqueue import enqueue_booking_cancellation
+
+logger = logging.getLogger(__name__)
+
+# SQLSTATE exclusion_violation.
+_EXCLUSION_VIOLATION = "23P01"
 
 
 def lock_key(tenant_id: UUID, entity_id: UUID, start: datetime, end: datetime) -> str:
@@ -43,21 +51,24 @@ async def require_tenant_entity(
     entity_id: UUID,
     entity_type: str,
     location_id: UUID | None = None,
-) -> None:
+) -> UUID:
     """404 unless the entity of `entity_type` exists (in this tenant's database) with a
-    location. If `location_id` is given, the entity must be at that location."""
+    location. If `location_id` is given, the entity must be at that location. Returns the
+    entity's location ID."""
     model = _ENTITY_MODELS.get(entity_type)
     if model is None:
         raise HTTPException(status_code=404, detail="Entity not found")
     query = (
-        select(model.id)
+        select(model.location_id)
         .join(Location, Location.id == model.location_id)
         .where(model.id == entity_id)
     )
     if location_id is not None:
         query = query.where(model.location_id == location_id)
-    if (await db.execute(query)).scalar_one_or_none() is None:
+    found = (await db.execute(query)).scalar_one_or_none()
+    if found is None:
         raise HTTPException(status_code=404, detail="Entity not found")
+    return found
 
 
 async def get_active_booking_count(db: AsyncSession, user_id: UUID) -> int:
@@ -140,6 +151,31 @@ async def _has_conflict(
     return result.scalar()
 
 
+def is_overlap_violation(exc: IntegrityError) -> bool:
+    """True if `exc` is the database refusing an overlapping confirmed booking (the
+    `BOOKING_OVERLAP_CONSTRAINT` exclusion constraint, ADR 0005)."""
+    orig = exc.orig
+    if getattr(orig, "sqlstate", None) != _EXCLUSION_VIOLATION:
+        return False
+    # asyncpg's own error (the DBAPI adapter's cause) carries the constraint name.
+    driver_error = getattr(orig, "__cause__", None)
+    return getattr(driver_error, "constraint_name", None) == BOOKING_OVERLAP_CONSTRAINT
+
+
+async def _commit_or_conflict(db: AsyncSession, entity_id: UUID, detail: str) -> None:
+    """Commit; if the overlap constraint refuses it (a concurrent booking won the race past
+    the lock and the overlap check), roll back and answer 409 like the overlap check does."""
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        if not is_overlap_violation(exc):
+            raise
+        # The entity ID only: the error's DETAIL (row values) is never logged (hard rule 3).
+        logger.info("overlapping booking for entity %s refused by the database", entity_id)
+        raise HTTPException(status_code=409, detail=detail) from None
+
+
 async def create_booking(
     db: AsyncSession,
     redis,
@@ -198,7 +234,7 @@ async def create_booking(
             created_at=datetime.now(UTC),
         )
         db.add(booking)
-        await db.commit()
+        await _commit_or_conflict(db, entity_id, "This time slot is already booked")
         await db.refresh(booking)
 
     return booking
@@ -268,45 +304,47 @@ async def admin_modify_booking(
         raise HTTPException(status_code=422, detail="end_time must be after start_time")
     entity_id = new_entity_id or booking.entity_id
     entity_type = new_entity_type or booking.entity_type
+    location_id = booking.location_id
 
-    if new_entity_id or new_entity_type:
-        # Moving to another entity: it must exist.
-        await require_tenant_entity(db, entity_id, entity_type)
+    entity_changed = new_entity_id is not None or new_entity_type is not None
+    if entity_changed:
+        # Moving to another entity: it must exist, and the booking follows it to its location.
+        location_id = await require_tenant_entity(db, entity_id, entity_type)
 
-    time_changed = new_start_time or new_end_time or new_entity_id
-
-    if time_changed:
+    # Any change of time or entity (also the type alone) must match a window of the target,
+    # and is checked and committed under the slot's lock (the DB constraint backs it up).
+    slot_changed = bool(new_start_time or new_end_time or entity_changed)
+    lock = nullcontext()
+    if slot_changed:
         window = await get_matching_window(db, entity_id, entity_type, start, end)
         if not window:
             raise HTTPException(
                 status_code=400,
                 detail="New time does not match any available booking window",
             )
-
         lock = redis.lock(lock_key(tenant_id, entity_id, start, end), timeout=10)
 
-        async with lock:
+    async with lock:
+        if slot_changed:
             if await _has_conflict(db, entity_id, start, end, booking.id):
                 raise HTTPException(
                     status_code=409,
                     detail="New time slot is already booked",
                 )
-
             booking.start_time = start
             booking.end_time = end
             booking.entity_id = entity_id
             booking.entity_type = entity_type
+            booking.location_id = location_id
 
-    # Apply metadata changes regardless of which branch ran
-    if new_title is not None:
-        booking.title = new_title
-    if new_notes is not None:
-        booking.notes = new_notes
-    if new_entity_type is not None:
-        booking.entity_type = new_entity_type
+        # Apply metadata changes regardless of which branch ran
+        if new_title is not None:
+            booking.title = new_title
+        if new_notes is not None:
+            booking.notes = new_notes
 
-    booking.updated_at = datetime.now(UTC)
-    await db.commit()
+        booking.updated_at = datetime.now(UTC)
+        await _commit_or_conflict(db, booking.entity_id, "New time slot is already booked")
     await db.refresh(booking)
 
     return booking

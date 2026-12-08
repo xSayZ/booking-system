@@ -150,6 +150,7 @@ def test_migrate_restamps_the_retired_head_and_refuses_older_revisions(lifecycle
     head = _script().get_current_head()
 
     # A database migrated by the retired history (its schema is the baseline's).
+    migrate_tenant_database(url, TENANT_BASELINE, allow_downgrade=True)
     _set_version(url, RETIRED_TENANT_HEAD)
     ctx.out.clear()
     [result] = lifecycle.migrate(ctx, slug=slug)
@@ -167,3 +168,88 @@ def test_migrate_restamps_the_retired_head_and_refuses_older_revisions(lifecycle
     assert _version(url) == [("ccf1f1b872e5",)]
     with pytest.raises(ProvisioningError, match="can't be migrated"):
         migrate_tenant_database(url, "head")
+
+
+# --------------------------------------------------------------------------- P0-10
+
+OVERLAP_GUARD = "0002_booking_overlap_guard"
+
+
+def _psql(url: URL, *statements: str | tuple[str, tuple]) -> list[tuple]:
+    """Run `statements` (SQL, or (SQL, params)) in one transaction; the last one's rows."""
+    conn = psycopg2.connect(
+        host=url.host, port=url.port, user=url.username, password=url.password, dbname=url.database
+    )
+    try:
+        with conn, conn.cursor() as cur:
+            for statement in statements:
+                cur.execute(*((statement,) if isinstance(statement, str) else statement))
+            return cur.fetchall() if cur.description else []
+    finally:
+        conn.close()
+
+
+def _btree_gist(url: URL) -> list[tuple]:
+    return _psql(url, "SELECT extname FROM pg_extension WHERE extname = 'btree_gist'")
+
+
+@pytest.fixture
+def baseline_tenant(_databases):
+    """A scratch tenant database at the baseline (before the overlap guard)."""
+    name = "tenant_overlap_guard_test"
+    db = TenantDatabase(tenant_id=uuid.uuid4(), db_name=name, db_role=name)
+    drop_tenant_dbs((name,))
+    _databases.provision(db, revision=TENANT_BASELINE)
+    yield _databases.url(db).set(drivername="postgresql+psycopg2")
+    drop_tenant_dbs((name,))
+
+
+@integration
+def test_overlap_guard_creates_and_drops_btree_gist_as_the_tenant_role(baseline_tenant):
+    url = baseline_tenant
+    assert _btree_gist(url) == []
+    migrate_tenant_database(url, OVERLAP_GUARD)  # as the (non-superuser) tenant role
+    assert _btree_gist(url) == [("btree_gist",)]
+    migrate_tenant_database(url, TENANT_BASELINE, allow_downgrade=True)
+    assert _btree_gist(url) == []
+
+
+@integration
+def test_overlap_guard_leaves_a_preinstalled_btree_gist_alone(_databases, baseline_tenant):
+    url = baseline_tenant
+    admin = make_url(_databases.admin_url).set(
+        drivername="postgresql+psycopg2", database=url.database
+    )
+    _psql(admin, "CREATE EXTENSION btree_gist")
+    migrate_tenant_database(url, OVERLAP_GUARD)
+    migrate_tenant_database(url, TENANT_BASELINE, allow_downgrade=True)
+    assert _btree_gist(url) == [("btree_gist",)]
+    migrate_tenant_database(url, OVERLAP_GUARD)  # and upgrading again works
+
+
+@integration
+def test_overlap_guard_refuses_existing_double_bookings_without_changing_anything(
+    baseline_tenant,
+):
+    url = baseline_tenant
+    user, entity = str(uuid.uuid4()), str(uuid.uuid4())
+    booking = (
+        "INSERT INTO bookings (id, location_id, entity_id, entity_type, booked_by, start_time,"
+        " end_time, status, created_at) VALUES (%s, %s, %s, 'room', %s, '2027-01-18 08:00Z',"
+        " '2027-01-18 10:00Z', 'confirmed', now())"
+    )
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+    _psql(
+        url,
+        ("INSERT INTO users (id, email) VALUES (%s, 'someone@example.org')", (user,)),
+        (booking, (first, entity, entity, user)),
+        (booking, (second, entity, entity, user)),
+    )
+    with pytest.raises(RuntimeError, match=r"1 pair\(s\) of overlapping"):
+        migrate_tenant_database(url, "head")
+    assert _version(url) == [(TENANT_BASELINE,)]
+    assert _btree_gist(url) == []  # rolled back with the rest (transactional DDL)
+
+    _psql(url, ("UPDATE bookings SET status = 'cancelled' WHERE id = %s", (second,)))
+    migrate_tenant_database(url, "head")
+    assert _version(url) == [(_script().get_current_head(),)]
