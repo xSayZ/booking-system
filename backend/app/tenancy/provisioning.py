@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import uuid
@@ -33,6 +34,30 @@ from app.tenancy.models import PG_IDENTIFIER_PATTERN
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 _IDENT_RE = re.compile(PG_IDENTIFIER_PATTERN)
 MIN_CONTROL_APP_PASSWORD = 16
+logger = logging.getLogger(__name__)
+
+# P0-4 squashed the pre-production tenant history into one baseline revision. A database at
+# the retired head has exactly the baseline's schema, so `migrate` restamps it; one at any
+# older retired revision still has `instance_id` columns and must be recreated.
+TENANT_BASELINE = "0001_tenant_baseline"
+RETIRED_TENANT_HEAD = "d2b0_drop_instance_id"
+RETIRED_TENANT_REVISIONS: dict[str, str | None] = {
+    RETIRED_TENANT_HEAD: TENANT_BASELINE,
+    **dict.fromkeys(
+        (
+            "22bb582a1236",
+            "bfd74bef5ece",
+            "a7d9fb662672",
+            "f3810eaf7fb0",
+            "3a36cbfe8402",
+            "0e5b65a96eeb",
+            "8a7d48d38e0e",
+            "0a2d788a1cf7",
+            "6c72744fd9e9",
+            "ccf1f1b872e5",
+        )
+    ),
+}
 
 
 class ProvisioningError(Exception):
@@ -303,6 +328,48 @@ def tenant_revision(url: URL) -> str | None:
     return row[0] if row else None
 
 
+def _effective_revision(current: str | None) -> str | None:
+    """`current`, or the revision that replaced it if it was retired by the P0-4 squash."""
+    if current not in RETIRED_TENANT_REVISIONS:
+        return current
+    replacement = RETIRED_TENANT_REVISIONS[current]
+    if replacement is None:
+        raise ProvisioningError(
+            f"tenant database is at retired revision {current!r}, from before "
+            f"{RETIRED_TENANT_HEAD!r} (the schema the {TENANT_BASELINE!r} baseline replaced): "
+            "it can't be migrated. Recreate the database (no production data existed then)."
+        )
+    return replacement
+
+
+def _restamp_retired_revision(url: URL, current: str) -> str:
+    """Restamp a database at the retired head to the baseline that replaced it.
+
+    Safe because the retired head's schema is identical to the baseline's (same tables,
+    columns, constraints and enum types; checked with pg_dump when the history was
+    squashed) and Alembic only records a revision once its migration has committed.
+    """
+    replacement = _effective_revision(current)
+    conn = _connect(url)
+    try:
+        with conn, conn.cursor() as cur:  # one transaction
+            cur.execute(
+                "UPDATE alembic_version SET version_num = %s WHERE version_num = %s",
+                (replacement, current),
+            )
+            if cur.rowcount != 1:
+                raise ProvisioningError(f"alembic_version changed while restamping {current!r}")
+    finally:
+        conn.close()
+    logger.info(
+        "tenant database %s: restamped retired revision %s -> %s",
+        url.database,
+        current,
+        replacement,
+    )
+    return replacement
+
+
 def _is_downgrade(cfg, current: str | None, target: str) -> bool:
     if target == "base" or target.startswith("-"):
         return True
@@ -315,19 +382,49 @@ def _is_downgrade(cfg, current: str | None, target: str) -> bool:
     return target in ancestors and target != current
 
 
+def _reaches_base(cfg, current: str | None, target: str) -> bool:
+    """Would `target` take a database at `current` all the way down to base (every table
+    dropped)? True for `base`, and for `-N` once N covers every revision below `current`."""
+    if target == "base":
+        return True
+    if not target.startswith("-") or current is None:
+        return False
+    try:
+        steps = int(target[1:])
+    except ValueError:
+        return False
+    from alembic.script import ScriptDirectory
+
+    script = ScriptDirectory.from_config(cfg)
+    return steps >= len(list(script.iterate_revisions(current, "base")))
+
+
 def is_tenant_downgrade(url: URL, revision: str) -> bool:
     """Would moving this tenant database to `revision` be a downgrade?"""
-    return _is_downgrade(_alembic_config(url), tenant_revision(url), revision)
+    current = _effective_revision(tenant_revision(url))
+    return _is_downgrade(_alembic_config(url), current, revision)
+
+
+def tenant_target_is_base(url: URL, revision: str) -> bool:
+    """Would moving this tenant database to `revision` drop its whole schema?"""
+    current = _effective_revision(tenant_revision(url))
+    return _reaches_base(_alembic_config(url), current, revision)
 
 
 def migrate_tenant_database(url: URL, revision: str = "head", *, allow_downgrade=False) -> None:
     """Move one tenant database (as its own role) to `revision`: upgrades for head / newer
     revisions, downgrades for `base`, `-N` or an ancestor of the current revision. Downgrades
-    destroy data (dropped tables and columns), so they need `allow_downgrade=True`."""
+    destroy data (dropped tables and columns), so they need `allow_downgrade=True`.
+
+    A database at the retired head (`RETIRED_TENANT_HEAD`) is first restamped to the
+    baseline that replaced it; one at an older retired revision is refused."""
     from alembic import command
 
     cfg = _alembic_config(url)
-    if _is_downgrade(cfg, tenant_revision(url), revision):
+    current = tenant_revision(url)
+    if current in RETIRED_TENANT_REVISIONS:
+        current = _restamp_retired_revision(url, current)
+    if _is_downgrade(cfg, current, revision):
         if not allow_downgrade:
             raise ProvisioningError(
                 f"revision {revision!r} is a downgrade, which can destroy data: refused"

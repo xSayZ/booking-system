@@ -118,7 +118,9 @@ which tenants exist.
   (below).
 - **`instance_id` is gone** from tenant tables (migration `d2b0_drop_instance_id`, a contract
   step: pre-P0-2b app versions can't run against it). `instance_config` is now the tenant's
-  single settings row (`id = 1`).
+  single settings row (`id = 1`). P0-4 squashed the tenant history, `d2b0_drop_instance_id`
+  included, into one baseline revision (`0001_tenant_baseline`, same schema); `migrate`
+  restamps databases still at `d2b0_drop_instance_id`.
 
 ## Tenant lifecycle (added in P0-2c)
 - **CLI** `python -m app.tenancy` (operators only; README → "Operating tenants"): `create`
