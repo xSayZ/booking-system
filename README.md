@@ -25,6 +25,31 @@ Run `/deliver P0-1` to take a roadmap item through spec → build → review.
 drift, dependency and secret scanning, image builds. `cd.yml` deploys `main` to staging and
 `v*` tags to production (with approval).
 
+## Configuration
+
+The backend reads all configuration from environment variables into one `Settings` object
+(`backend/app/core/config.py`). For dev values, see `infra/.env.example`.
+
+| Variable | Default | |
+|---|---|---|
+| `APP_ENV` | `production` | `development` or `production`. Production refuses dev defaults; dev compose sets `development` |
+| `SECRET_KEY` | none (dev: built-in) | JWT signing key, at least 32 bytes. Production refuses a missing, short or repo-default value, at startup and on every token signed or verified |
+| `TENANT_DB_MASTER_SECRET` | none | Derives tenant DB passwords, at least 32 bytes everywhere. Production refuses the compose dev default |
+| `CONTROL_DATABASE_URL` | `control_app@db/booking_control` | App's read-only control-plane connection. Production refuses the compose dev password |
+| `CONTROL_APP_DB_ROLE`, `CONTROL_APP_DB_PASSWORD` | `control_app`, none | Set by the control-plane migrations (CLI). Production refuses the compose dev password |
+| `TENANT_DB_HOST`, `TENANT_DB_PORT`, `TENANT_DB_MAX_ENGINES` | `db`, `5432`, `50` | Default tenant cluster and engine LRU cap |
+| `BASE_URL` | `http://localhost:3000` | Scheme and port of links in emails (the host is always the tenant's) |
+| `CORS_ORIGINS` | empty | Comma-separated origins allowed cross-origin with credentials. `*` is refused. Empty means same-origin only (ADR 0001) |
+| `REDIS_URL` | `redis://redis:6379` | |
+| `SMTP_HOST`, `SMTP_PORT` | empty, `587` | Without `SMTP_HOST`, no email is sent and only a notice (no recipient or content) is logged |
+| `SMTP_STARTTLS` | `true` | Production refuses `false` when `SMTP_HOST` is set (magic links are bearer credentials). Dev compose sets `false` (Mailhog has no TLS) |
+| `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | empty, empty, `noreply@example.com` | Without a user, no SMTP AUTH is attempted |
+
+The app checks these at startup and refuses to boot on a problem, naming the variable but
+never its value. SQL statement logging (`echo`) is always off, because it would log personal
+data. The tenancy CLI also reads `CONTROL_ADMIN_DATABASE_URL`, `TENANT_ADMIN_DATABASE_URL[S]`
+(below), and a bare `alembic` reads `DATABASE_URL` (development only).
+
 ## Operating tenants (customers)
 
 Each customer is a tenant with its own PostgreSQL database and login role

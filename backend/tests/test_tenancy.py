@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import select
 
 from app.core import security
+from app.core.config import get_settings
 from app.models import BookableWindow, Booking, Location, Resource, Room
 from app.tenancy.credentials import TenantDatabase
 from app.tenancy.models import Tenant
@@ -139,7 +140,8 @@ def test_access_token_round_trips_and_expires_after_seven_days():
 
 
 def _sign(claims: dict, key: str | None = None, algorithm: str | None = None) -> str:
-    return jwt.encode(claims, key or security.SECRET_KEY, algorithm=algorithm or security.ALGORITHM)
+    key = key or get_settings().jwt_secret
+    return jwt.encode(claims, key, algorithm=algorithm or security.ALGORITHM)
 
 
 def test_expired_access_token_is_rejected():
@@ -179,8 +181,10 @@ def test_forged_or_malformed_access_token_is_rejected(forge):
 def test_public_base_url_uses_resolved_host_and_configured_scheme_port(monkeypatch):
     tenant = _resolved("demo", "demo.localhost")
     monkeypatch.setenv("BASE_URL", "http://localhost:3000")
+    get_settings.cache_clear()
     assert public_base_url(tenant) == "http://demo.localhost:3000"
     monkeypatch.setenv("BASE_URL", "https://app.example.se")
+    get_settings.cache_clear()
     assert public_base_url(tenant) == "https://demo.localhost"
 
 
@@ -282,7 +286,7 @@ async def test_legacy_token_without_tid_is_401(client, make_tenant, make_user):
     user = await make_user(tenant)
     legacy = jwt.encode(
         {"user_id": str(user.id), "exp": datetime.now(UTC) + timedelta(hours=1)},
-        security.SECRET_KEY,
+        get_settings().jwt_secret,
         algorithm=security.ALGORITHM,
     )
     r = await client.get(

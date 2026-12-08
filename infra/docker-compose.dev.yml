@@ -22,6 +22,13 @@ services:
     env_file: .env
     environment:
       <<: *tenant-db
+      # APP_ENV defaults to production, which refuses the dev defaults in this file.
+      APP_ENV: development
+      # Mailhog (UI http://localhost:8025). It has no TLS, so STARTTLS (on by default) is
+      # off here. Without SMTP_HOST the app sends nothing and logs a notice only.
+      SMTP_HOST: ${SMTP_HOST:-mailhog}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-false}
       # Runtime only: the read-only control-plane role (created by the control-plane
       # migrations) and the tenant roles. No admin URLs in the app's environment.
       CONTROL_DATABASE_URL: postgresql+asyncpg://control_app:${CONTROL_APP_DB_PASSWORD:-dev-only-control-app-password}@db:5432/${CONTROL_POSTGRES_DB:-booking_control}
@@ -29,6 +36,8 @@ services:
       tenant-bootstrap:
         condition: service_completed_successfully
       redis:
+        condition: service_started
+      mailhog:
         condition: service_started
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
@@ -128,6 +137,10 @@ services:
     volumes:
       - ../backend:/app
     env_file: .env
+    environment:
+      # Same config as the backend (P0-9 makes this a real Celery worker).
+      <<: *tenant-db
+      APP_ENV: development
     depends_on: [db, redis]
     command: celery -A app.workers.celery_app worker --loglevel=info
 

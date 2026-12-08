@@ -27,8 +27,9 @@ MAX_OVERFLOW = 3
 
 
 def _default_engine_factory(url: URL) -> AsyncEngine:
+    # Never `echo`: SQL logs carry parameters, i.e. personal data.
     return create_async_engine(
-        url, pool_size=POOL_SIZE, max_overflow=MAX_OVERFLOW, pool_pre_ping=True
+        url, pool_size=POOL_SIZE, max_overflow=MAX_OVERFLOW, pool_pre_ping=True, echo=False
     )
 
 

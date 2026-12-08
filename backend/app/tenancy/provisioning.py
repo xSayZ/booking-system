@@ -21,6 +21,7 @@ import psycopg2.errors
 from psycopg2 import sql
 from sqlalchemy.engine import URL, make_url
 
+from app.core.config import KNOWN_DEV_SECRETS, Settings, get_settings
 from app.tenancy.credentials import (
     TenantCredentials,
     TenantDatabase,
@@ -65,24 +66,24 @@ def _connect(url: str | URL, database: str | None = None):
 # --------------------------------------------------------------------------- configuration
 
 
-def admin_database_url() -> str:
+def admin_database_url(settings: Settings | None = None) -> str:
     """Admin URL of the default tenant cluster."""
-    url = os.environ.get("TENANT_ADMIN_DATABASE_URL")
+    url = (get_settings() if settings is None else settings).tenant_admin_database_url
     if not url:
         raise ProvisioningError("TENANT_ADMIN_DATABASE_URL must be set to provision tenants")
     return url
 
 
-def admin_url_for(db_host: str | None, env: dict[str, str] | None = None) -> str:
+def admin_url_for(db_host: str | None, settings: Settings | None = None) -> str:
     """Admin URL for the cluster a tenant lives on. Fails clearly if none is configured."""
-    env = dict(os.environ) if env is None else env
-    default = env.get("TENANT_ADMIN_DATABASE_URL")
+    settings = get_settings() if settings is None else settings
+    default = settings.tenant_admin_database_url
     if db_host is None:
         if not default:
             raise ProvisioningError("TENANT_ADMIN_DATABASE_URL must be set to provision tenants")
         return default
     try:
-        by_host = json.loads(env.get("TENANT_ADMIN_DATABASE_URLS") or "{}")
+        by_host = json.loads(settings.tenant_admin_database_urls or "{}")
     except json.JSONDecodeError as exc:
         raise ProvisioningError("TENANT_ADMIN_DATABASE_URLS must be a JSON object") from exc
     if not isinstance(by_host, dict):
@@ -96,23 +97,27 @@ def admin_url_for(db_host: str | None, env: dict[str, str] | None = None) -> str
     )
 
 
-def control_admin_url() -> str:
+def control_admin_url(settings: Settings | None = None) -> str:
     """Admin (writing) URL of the control plane, for the CLI and control-plane migrations.
     The app's runtime CONTROL_DATABASE_URL uses the read-only `control_app` role."""
-    url = os.environ.get("CONTROL_ADMIN_DATABASE_URL") or os.environ.get("CONTROL_DATABASE_URL")
+    settings = get_settings() if settings is None else settings
+    url = settings.control_admin_database_url or settings.control_database_url
     if not url:
         raise ProvisioningError("CONTROL_ADMIN_DATABASE_URL must be set")
     return url
 
 
 def control_app_credentials(*, require_password: bool = True) -> tuple[str, str]:
-    """(role, password) of the app's read-only control-plane role, from the environment."""
-    role = check_identifier(os.environ.get("CONTROL_APP_DB_ROLE", "control_app"))
-    password = os.environ.get("CONTROL_APP_DB_PASSWORD", "")
+    """(role, password) of the app's read-only control-plane role, from the settings."""
+    settings = get_settings()
+    role = check_identifier(settings.control_app_db_role)
+    password = settings.control_app_db_password
     if require_password and len(password) < MIN_CONTROL_APP_PASSWORD:
         raise ProvisioningError(
             f"CONTROL_APP_DB_PASSWORD must be set (at least {MIN_CONTROL_APP_PASSWORD} chars)"
         )
+    if require_password and settings.is_production and password in KNOWN_DEV_SECRETS:
+        raise ProvisioningError("CONTROL_APP_DB_PASSWORD is a development default")
     return role, password
 
 

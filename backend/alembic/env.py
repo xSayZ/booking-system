@@ -48,8 +48,11 @@ def _database_url():
         db = lookup_tenant_database(control_admin_url(), slug)
         credentials = HmacTenantCredentials(settings.master_secret)
         return tenant_db_url(db, settings, credentials, drivername="postgresql+psycopg2")
-    url = os.environ.get("DATABASE_URL")
-    if os.environ.get("APP_ENV") != "development" or not url:
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    url = settings.database_url
+    if settings.app_env != "development" or not url:
         raise RuntimeError(
             "Refusing a bare `alembic` run: tenant databases are migrated with "
             "`python -m app.tenancy migrate --all` (or `alembic -x tenant=<slug> ...`). "

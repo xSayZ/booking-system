@@ -1,7 +1,5 @@
-import os
-
 import redis.asyncio as redis
 
-REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379")
+from app.core.config import get_settings
 
-redis_client = redis.from_url(REDIS_URL, decode_responses=True)
+redis_client = redis.from_url(get_settings().redis_url, decode_responses=True)

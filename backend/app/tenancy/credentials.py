@@ -9,19 +9,24 @@ password (re-run provisioning). A real secret store can replace it behind the sa
 
 import hashlib
 import hmac
-import os
 import uuid
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
 from sqlalchemy.engine import URL
 
-MIN_MASTER_SECRET_BYTES = 32
-DEFAULT_MAX_ENGINES = 50
+from app.core.config import (
+    KNOWN_DEV_SECRETS,
+    MIN_SECRET_BYTES,
+    ConfigError,
+    Settings,
+    get_settings,
+)
+
+MIN_MASTER_SECRET_BYTES = MIN_SECRET_BYTES
 
 
-class TenantConfigError(RuntimeError):
+class TenantConfigError(ConfigError):
     """Tenant database configuration is missing or unsafe. The app refuses to start."""
 
 
@@ -55,27 +60,21 @@ class TenantDbSettings:
     master_secret: str = field(repr=False)
 
 
-def load_tenant_db_settings(env: Mapping[str, str] | None = None) -> TenantDbSettings:
-    """Read tenant DB settings from the environment. Raises `TenantConfigError` if unsafe."""
-    env = os.environ if env is None else env
-    secret = env.get("TENANT_DB_MASTER_SECRET", "")
+def load_tenant_db_settings(settings: Settings | None = None) -> TenantDbSettings:
+    """Tenant DB settings from `Settings`. Raises `TenantConfigError` if unsafe: a short
+    master secret anywhere, or a development default outside APP_ENV=development."""
+    settings = get_settings() if settings is None else settings
+    secret = settings.tenant_db_master_secret
     if len(secret.encode()) < MIN_MASTER_SECRET_BYTES:
         raise TenantConfigError(
             f"TENANT_DB_MASTER_SECRET must be set to at least {MIN_MASTER_SECRET_BYTES} bytes"
         )
-    try:
-        port = int(env.get("TENANT_DB_PORT", "5432"))
-        max_engines = int(env.get("TENANT_DB_MAX_ENGINES", str(DEFAULT_MAX_ENGINES)))
-    except ValueError as exc:
-        raise TenantConfigError(
-            "TENANT_DB_PORT and TENANT_DB_MAX_ENGINES must be integers"
-        ) from exc
-    if max_engines < 1:
-        raise TenantConfigError("TENANT_DB_MAX_ENGINES must be at least 1")
+    if settings.is_production and secret in KNOWN_DEV_SECRETS:
+        raise TenantConfigError("TENANT_DB_MASTER_SECRET is a development default")
     return TenantDbSettings(
-        host=env.get("TENANT_DB_HOST", "db"),
-        port=port,
-        max_engines=max_engines,
+        host=settings.tenant_db_host,
+        port=settings.tenant_db_port,
+        max_engines=settings.tenant_db_max_engines,
         master_secret=secret,
     )
 

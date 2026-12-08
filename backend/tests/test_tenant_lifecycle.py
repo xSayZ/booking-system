@@ -18,6 +18,7 @@ import pytest
 from psycopg2 import sql
 from sqlalchemy import make_url
 
+from app.core.config import Settings, get_settings
 from app.core.database import Base
 from app.tenancy import lifecycle
 from app.tenancy.__main__ import run
@@ -87,15 +88,15 @@ def test_admin_url_for_picks_the_tenants_cluster():
         "TENANT_ADMIN_DATABASE_URL": default,
         "TENANT_ADMIN_DATABASE_URLS": json.dumps({"dedicated.example": other}),
     }
-    assert admin_url_for(None, env) == default
-    assert admin_url_for("db", env) == default
-    assert admin_url_for("dedicated.example", env) == other
+    assert admin_url_for(None, Settings.from_env(env)) == default
+    assert admin_url_for("db", Settings.from_env(env)) == default
+    assert admin_url_for("dedicated.example", Settings.from_env(env)) == other
     with pytest.raises(ProvisioningError, match="no admin URL for cluster 'elsewhere'"):
-        admin_url_for("elsewhere", env)
+        admin_url_for("elsewhere", Settings.from_env(env))
     with pytest.raises(ProvisioningError, match="JSON"):
-        admin_url_for("x", {**env, "TENANT_ADMIN_DATABASE_URLS": "not json"})
+        admin_url_for("x", Settings.from_env({**env, "TENANT_ADMIN_DATABASE_URLS": "not json"}))
     with pytest.raises(ProvisioningError, match="TENANT_ADMIN_DATABASE_URL"):
-        admin_url_for(None, {})
+        admin_url_for(None, Settings.from_env({}))
 
 
 @pytest.mark.parametrize(
@@ -116,6 +117,7 @@ def test_bare_alembic_refuses_outside_development(monkeypatch, env):
         monkeypatch.delenv(var, raising=False)
     for var, value in env.items():
         monkeypatch.setenv(var, value)
+    get_settings.cache_clear()
     cfg = Config()
     cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
     with pytest.raises(RuntimeError, match="Refusing a bare `alembic` run"):
@@ -233,7 +235,7 @@ def test_migrate_refuses_downgrades_without_allow_downgrade(lifecycle_ctx, capsy
         assert _tenant_query(ctx, slug, version) == [(head,)]  # nothing touched
 
     # base: refused outside development, even with the flag.
-    ctx.env = {"APP_ENV": "production"}
+    ctx.app_env = "production"
     assert run(["migrate", "--all", "--revision", "base", "--allow-downgrade"], ctx) == 1
     assert "APP_ENV=development" in capsys.readouterr().err
     assert _tenant_query(ctx, "lc-down-one-test", version) == [(head,)]
@@ -370,11 +372,11 @@ async def test_drop_requires_suspension_confirmation_and_export(
 def test_seed_demo_is_dev_only_and_a_no_op_on_a_tenant_with_data(lifecycle_ctx):
     ctx, slug = lifecycle_ctx, "lc-seed-test"
     _create(ctx, slug, admin_email="admin@example.org")
-    ctx.env = {}
+    ctx.app_env = "production"
     with pytest.raises(LifecycleError, match="APP_ENV=development"):
         lifecycle.seed_demo(ctx, slug)
 
-    ctx.env = {"APP_ENV": "development"}
+    ctx.app_env = "development"
     lifecycle.seed_demo(ctx, slug)
     counts = (
         "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM locations), "
@@ -672,7 +674,7 @@ async def test_tenant_on_another_cluster_through_the_cli(lifecycle_ctx, client, 
 
     def admin_url(host):
         used.append(host)
-        return admin_url_for(host, env)
+        return admin_url_for(host, Settings.from_env(env))
 
     ctx.admin_url_for = admin_url
     create = ["create", "--slug", slug, "--name", "Cluster", "--host", f"{slug}.example.test"]
@@ -805,6 +807,7 @@ def test_control_app_migration_never_takes_over_or_drops_other_roles(_databases,
     try:
         # A misconfigured downgrade leaves a tenant role alone (and doesn't touch control_app).
         monkeypatch.setenv("CONTROL_APP_DB_ROLE", tenant.db_role)
+        get_settings.cache_clear()
         _control_alembic("downgrade", c0a2)
         assert role_exists(tenant.db_role) and tenant_can_log_in()
         assert role_exists(CONTROL_APP_ROLE)
@@ -812,12 +815,14 @@ def test_control_app_migration_never_takes_over_or_drops_other_roles(_databases,
         # A misconfigured upgrade refuses a tenant role or a privileged role.
         for bad in (tenant.db_role, admin_role):
             monkeypatch.setenv("CONTROL_APP_DB_ROLE", bad)
+            get_settings.cache_clear()
             with pytest.raises(RuntimeError, match="refusing to use it"):
                 _control_alembic("upgrade", "head")
         assert tenant_can_log_in()  # its password wasn't reset
 
         # The right role: the role this migration created is dropped on downgrade...
         monkeypatch.setenv("CONTROL_APP_DB_ROLE", CONTROL_APP_ROLE)
+        get_settings.cache_clear()
         _control_alembic("upgrade", "head")
         _control_alembic("downgrade", c0a2)
         assert not role_exists(CONTROL_APP_ROLE)
@@ -831,5 +836,6 @@ def test_control_app_migration_never_takes_over_or_drops_other_roles(_databases,
         _admin_exec([sql.SQL("DROP ROLE {}").format(role)])
     finally:
         monkeypatch.setenv("CONTROL_APP_DB_ROLE", CONTROL_APP_ROLE)
+        get_settings.cache_clear()
         _control_alembic("upgrade", "head")
     assert role_exists(CONTROL_APP_ROLE)

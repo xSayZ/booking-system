@@ -28,8 +28,8 @@ from pathlib import Path
 import psycopg2
 from sqlalchemy.exc import DBAPIError
 
+from app.core.config import ConfigError
 from app.tenancy import lifecycle
-from app.tenancy.credentials import TenantConfigError
 from app.tenancy.provisioning import ProvisioningError
 
 
@@ -144,7 +144,7 @@ def run(argv: list[str], ctx: lifecycle.LifecycleContext | None = None) -> int:
                 lifecycle.provision(ctx, args.slug, args.revision)
             case "seed-demo":
                 lifecycle.seed_demo(ctx, args.slug)
-    except (lifecycle.LifecycleError, ProvisioningError, TenantConfigError) as exc:
+    except (lifecycle.LifecycleError, ProvisioningError, ConfigError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except (psycopg2.Error, DBAPIError) as exc:
