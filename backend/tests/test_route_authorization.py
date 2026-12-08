@@ -7,6 +7,7 @@ Adding a route without a role requirement therefore fails CI.
 
 from collections.abc import Iterable, Iterator
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi import APIRouter, Depends, FastAPI
@@ -40,20 +41,37 @@ ADMIN_PREFIX = "/api/admin"
 ADMIN_ROLES = frozenset({"admin", "super_admin"})
 
 
+def _flatten(routes: Iterable[BaseRoute]) -> Iterator[BaseRoute]:
+    """Expand routers that newer FastAPI versions keep wrapped (`_IncludedRouter`)."""
+    for route in routes:
+        effective = getattr(route, "effective_route_contexts", None)
+        if effective is not None:
+            yield from _flatten(effective())
+        else:
+            yield route
+
+
+def _is_api_route(route: object) -> bool:
+    # APIRoute on older FastAPI; an effective route context (same attributes) on newer.
+    return isinstance(route, APIRoute) or (
+        hasattr(route, "dependant") and hasattr(route, "methods") and hasattr(route, "path")
+    )
+
+
 def _calls(dependant: Dependant) -> Iterator[object]:
     for dep in dependant.dependencies:
         yield dep.call
         yield from _calls(dep)
 
 
-def _is_authenticated(route: APIRoute) -> bool:
+def _is_authenticated(route: Any) -> bool:
     return any(
         call is get_current_user or getattr(call, "required_role", None)
         for call in _calls(route.dependant)
     )
 
 
-def _is_admin(route: APIRoute) -> bool:
+def _is_admin(route: Any) -> bool:
     return any(
         getattr(call, "required_role", None) in ADMIN_ROLES for call in _calls(route.dependant)
     )
@@ -65,9 +83,9 @@ def _violations(
     public_non_api: frozenset[str] = frozenset(),
 ) -> list[str]:
     problems = []
-    for route in routes:
+    for route in _flatten(routes):
         path = getattr(route, "path", repr(route))
-        if not isinstance(route, APIRoute):
+        if not _is_api_route(route):
             if path not in public_non_api:
                 problems.append(f"{path}: non-API route not on the public allowlist")
             continue
@@ -92,9 +110,9 @@ def test_every_route_declares_its_role():
 
 def test_public_allowlist_has_no_stale_entries():
     api_pairs = {
-        (method, r.path) for r in app.routes if isinstance(r, APIRoute) for method in r.methods
+        (method, r.path) for r in _flatten(app.routes) if _is_api_route(r) for method in r.methods
     }
-    other_paths = {getattr(r, "path", None) for r in app.routes if not isinstance(r, APIRoute)}
+    other_paths = {getattr(r, "path", None) for r in _flatten(app.routes) if not _is_api_route(r)}
     assert PUBLIC_API_ROUTES - api_pairs == set()
     assert PUBLIC_NON_API_PATHS - other_paths == set()
 
@@ -102,7 +120,9 @@ def test_public_allowlist_has_no_stale_entries():
 def test_admin_routes_exist():
     # Guards against the enumeration silently checking nothing (e.g. a prefix rename).
     admin_routes = [
-        r for r in app.routes if isinstance(r, APIRoute) and r.path.startswith(ADMIN_PREFIX + "/")
+        r
+        for r in _flatten(app.routes)
+        if _is_api_route(r) and r.path.startswith(ADMIN_PREFIX + "/")
     ]
     assert len(admin_routes) >= 10
 
