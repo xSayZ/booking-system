@@ -61,7 +61,7 @@
           <span class="absolute top-[5px] right-[5px] w-[5px] h-[5px] rounded-full bg-rjl-red border-[1.5px] border-[#0F1117]" />
         </button>
         <div class="w-px h-[22px] bg-white/[0.08] mx-[3px]" />
-        <div class="flex items-center gap-[7px] px-[9px] py-[3px] pl-[5px] bg-white/[0.07] border border-white/10 rounded-full transition-all hover:bg-white/12">
+        <div class="flex items-center gap-[7px] px-[9px] py-[3px] pl-[5px] bg-white/[0.07] border border-white/10 rounded-full">
           <div class="w-[22px] h-[22px] rounded-full bg-rjl-red flex items-center justify-center text-[0.55rem] font-bold text-white flex-shrink-0">
             {{ auth.initials }}
           </div>
@@ -96,37 +96,11 @@
             <p class="px-4 py-2 text-[0.72rem] text-white/20 italic">Stjärnmärk sidor för snabb åtkomst</p>
           </div>
 
-          <!-- Bokningar -->
-          <div class="mb-1">
-            <div class="text-[0.6rem] font-bold uppercase tracking-[0.1em] text-white/48 px-4 pt-[10px] pb-[3px] mt-1">Bokningar</div>
-            <AdminNavItem to="/admin/bookings/rooms" icon="calendar" label="Lokalbokningar" :badge="12" />
-            <AdminNavItem to="/admin/bookings/resources" icon="wrench" label="Utrustningsbokningar" :badge="4" />
-            <AdminNavItem to="/admin/sessions" icon="link" label="Sessioner" />
-            <AdminNavItem to="/admin/bookings/flagged" icon="flag" label="Flaggade" :badge="2" badge-muted />
-          </div>
-
-          <!-- Resurser -->
+          <!-- Only pages that exist. Bookings, sessions, flagged, equipment, locations, users,
+               roles and system pages come back with their pages (no hardcoded badges). -->
           <div class="mb-1">
             <div class="text-[0.6rem] font-bold uppercase tracking-[0.1em] text-white/48 px-4 pt-[10px] pb-[3px] mt-1">Resurser</div>
             <AdminNavItem to="/admin/rooms" icon="door" label="Lokaler" />
-            <AdminNavItem to="/admin/resources" icon="box" label="Utrustning" />
-            <AdminNavItem to="/admin/locations" icon="map-pin" label="Platser" />
-          </div>
-
-          <!-- Användare -->
-          <div class="mb-1">
-            <div class="text-[0.6rem] font-bold uppercase tracking-[0.1em] text-white/48 px-4 pt-[10px] pb-[3px] mt-1">Användare</div>
-            <AdminNavItem to="/admin/users" icon="users" label="Användare" />
-            <AdminNavItem to="/admin/roles" icon="shield" label="Roller & behörigheter" />
-          </div>
-
-          <!-- System -->
-          <div class="mb-1">
-            <div class="text-[0.6rem] font-bold uppercase tracking-[0.1em] text-white/48 px-4 pt-[10px] pb-[3px] mt-1">System</div>
-            <AdminNavItem to="/admin/stats" icon="chart" label="Statistik" />
-            <AdminNavItem to="/admin/display" icon="monitor" label="Displayskärmar" />
-            <AdminNavItem to="/admin/config" icon="settings" label="Inställningar" />
-            <AdminNavItem to="/admin/translations" icon="globe" label="Översättningar" />
           </div>
 
         </nav>
@@ -160,6 +134,12 @@
             </svg>
             {{ signingOut ? t('auth.signingOut') : t('auth.signOut') }}
           </button>
+          <!-- Sign-out failure (5xx/network): still signed in; the button above retries. -->
+          <div role="alert">
+            <p v-if="signOutFailed" class="mx-3 mb-2 text-[0.72rem] leading-[1.4] text-[#FCA5A5]">
+              {{ t('auth.signOutFailed') }}
+            </p>
+          </div>
         </div>
       </aside>
 
@@ -178,11 +158,14 @@ import { useAuthStore } from '~/stores/auth'
 const auth = useAuthStore()
 const { t } = useI18n()
 const signingOut = ref(false)
+const signOutFailed = ref(false)
 
 async function onSignOut() {
   signingOut.value = true
+  signOutFailed.value = false
   try {
-    await auth.logout() // clears the user and goes to / even if the request fails
+    // Clears the user and goes to / only on success or 401 (see the auth store).
+    signOutFailed.value = !(await auth.logout())
   } finally {
     signingOut.value = false
   }

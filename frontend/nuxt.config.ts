@@ -40,4 +40,25 @@ export default defineNuxtConfig({
       },
     },
   },
+  hooks: {
+    // Nuxt (4.7.1) still sets Vite's deprecated `css.devSourcemap`, which Vite 8 warns about
+    // on every build. Move the value to its replacement, `dev.sourcemap.css`. Drop this hook
+    // once Nuxt stops setting the old option.
+    'vite:extendConfig'(config) {
+      const css = config.css
+      if (css?.devSourcemap === undefined) return
+      const sourcemap = config.dev?.sourcemap
+      // The hook's type is Readonly at the top level only; Nuxt passes the mutable config.
+      Object.assign(config, {
+        dev: {
+          ...config.dev,
+          sourcemap: {
+            ...(typeof sourcemap === 'object' ? sourcemap : { js: sourcemap }),
+            css: css.devSourcemap,
+          },
+        },
+      })
+      delete css.devSourcemap
+    },
+  },
 })

@@ -2,6 +2,24 @@
   "auth": {
     "signOut": "Sign out",
     "signingOut": "Signing out…",
+    "signOutFailed": "Sign-out failed and you are still signed in. Please try again.",
     "tooManyAttempts": "Too many sign-in attempts. Please wait a while and try again."
+  },
+  "dashboard": {
+    "greeting": "Hi, {name}!",
+    "greetingNoName": "Hi!",
+    "adminPanel": "Admin panel",
+    "upcoming": {
+      "title": "Upcoming bookings",
+      "loading": "Loading your bookings…",
+      "empty": "You have no upcoming bookings.",
+      "error": "We couldn't load your bookings.",
+      "retry": "Try again",
+      "showing": "Showing {shown} of {total} upcoming bookings."
+    },
+    "type": {
+      "room": "Room",
+      "resource": "Equipment"
+    }
   }
 }

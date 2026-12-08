@@ -37,7 +37,7 @@
       <!-- Right side -->
       <div class="flex items-center gap-5">
         <!-- User pill (below sm only the initials show; the name stays for screen readers) -->
-        <div class="flex items-center gap-[9px] px-[14px] py-[6px] pl-2 bg-surface border border-border rounded-full text-[0.85rem] font-medium transition-colors hover:border-[#ccc]">
+        <div class="flex items-center gap-[9px] px-[14px] py-[6px] pl-2 bg-surface border border-border rounded-full text-[0.85rem] font-medium">
           <div class="w-7 h-7 bg-rjl-red rounded-full flex items-center justify-center text-[0.72rem] font-bold text-white" aria-hidden="true">
             {{ auth.initials }}
           </div>
@@ -58,6 +58,14 @@
       </div>
     </nav>
 
+    <!-- Sign-out failure (5xx/network): still signed in; the button above retries. The live
+         region stays in the DOM so the message is announced when it appears. -->
+    <div role="alert">
+      <p v-if="signOutFailed" class="px-8 py-2 bg-white border-b border-border text-[0.85rem] text-[#B42318]">
+        {{ t('auth.signOutFailed') }}
+      </p>
+    </div>
+
     <!-- Page content -->
     <slot />
 
@@ -74,21 +82,21 @@ const year = new Date().getFullYear()
 const auth = useAuthStore()
 const { t } = useI18n()
 const signingOut = ref(false)
+const signOutFailed = ref(false)
 
 async function onSignOut() {
   signingOut.value = true
+  signOutFailed.value = false
   try {
-    await auth.logout() // clears the user and goes to / even if the request fails
+    // Clears the user and goes to / only on success or 401 (see the auth store).
+    signOutFailed.value = !(await auth.logout())
   } finally {
     signingOut.value = false
   }
 }
 
+// Only routes that exist. Add booking, schedule and "my bookings" back with their pages.
 const navLinks = [
   { to: '/dashboard', label: 'Min sida' },
-  { to: '/book/rooms', label: 'Boka lokal' },
-  { to: '/book/resources', label: 'Boka utrustning' },
-  { to: '/schedule', label: 'Schema' },
-  { to: '/bookings', label: 'Mina bokningar' },
 ]
 </script>

@@ -52,11 +52,12 @@
             autocomplete="current-password"
             class="w-full px-[14px] py-3 text-base font-sans border-[1.5px] border-border rounded-[8px] bg-surface text-[#1C1C1C] outline-none transition-all duration-200 focus:border-rjl-red focus:shadow-[0_0_0_3px_rgba(200,16,46,0.07)] focus:bg-white"
             :class="{ 'border-[#B42318] shadow-[0_0_0_3px_rgba(180,35,24,0.1)]': passwordError }"
+            :aria-invalid="passwordError"
             :aria-describedby="passwordError ? 'password-error' : undefined"
             @keydown.enter="loginWithPassword"
             @input="passwordError = false"
           />
-          <p v-if="passwordError" id="password-error" class="text-[0.78rem] text-[#B42318] mt-1.5">Fel lösenord. Försök igen.</p>
+          <p v-if="passwordError" id="password-error" role="alert" class="text-[0.78rem] text-[#B42318] mt-1.5">Fel lösenord. Försök igen.</p>
         </div>
         <button
           class="w-full py-[13px] text-base font-semibold font-sans text-white bg-rjl-red border-none rounded-[8px] cursor-pointer transition-all duration-150 mt-1 hover:bg-rjl-red-dark active:scale-[0.985]"
