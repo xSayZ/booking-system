@@ -3,7 +3,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from jose import JWTError, jwt
+import jwt
 from passlib.context import CryptContext
 
 SECRET_KEY = os.environ.get("SECRET_KEY", "change-me-in-production")
@@ -23,8 +23,9 @@ def create_access_token(*, user_id: UUID, tenant_id: UUID) -> str:
 
 def decode_access_token(token: str) -> dict | None:
     try:
+        # Signature, algorithm allow-list and `exp` (no leeway) are verified, as with python-jose.
         return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError:
+    except jwt.InvalidTokenError:
         return None
 
 

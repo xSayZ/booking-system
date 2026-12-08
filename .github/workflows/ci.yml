@@ -115,7 +115,6 @@ jobs:
           alembic upgrade head
 
       - name: Dependency audit
-        continue-on-error: true # P0-3
         run: pip-audit -r requirements.txt
 
   frontend:
@@ -138,7 +137,6 @@ jobs:
       - name: Build
         run: npm run generate
       - name: Dependency audit
-        continue-on-error: true # P0-3
         run: npm audit --omit=dev --audit-level=high
 
   secrets:

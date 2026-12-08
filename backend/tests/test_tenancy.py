@@ -4,8 +4,8 @@ tenant, and one database per tenant (ADR 0001 §1–3)."""
 import uuid
 from datetime import UTC, datetime, time, timedelta
 
+import jwt
 import pytest
-from jose import jwt
 from sqlalchemy import select
 
 from app.core import security
@@ -117,9 +117,63 @@ async def test_unknown_host_flood_does_not_evict_known_tenants():
 def test_access_token_carries_only_ids():
     user_id, tenant_id = uuid.uuid4(), uuid.uuid4()
     token = security.create_access_token(user_id=user_id, tenant_id=tenant_id)
-    claims = jwt.get_unverified_claims(token)
+    claims = jwt.decode(token, options={"verify_signature": False})
     assert set(claims) == {"user_id", "tid", "exp"}
     assert claims["tid"] == str(tenant_id)
+
+
+# P0-3: python-jose → PyJWT. Token behaviour must stay identical.
+
+
+def test_access_token_round_trips_and_expires_after_seven_days():
+    user_id, tenant_id = uuid.uuid4(), uuid.uuid4()
+    before = datetime.now(UTC)
+    claims = security.decode_access_token(
+        security.create_access_token(user_id=user_id, tenant_id=tenant_id)
+    )
+    assert claims is not None
+    assert claims["user_id"] == str(user_id)
+    assert claims["tid"] == str(tenant_id)
+    expected = before + timedelta(minutes=security.ACCESS_TOKEN_EXPIRE_MINUTES)
+    assert abs(claims["exp"] - expected.timestamp()) < 5
+
+
+def _sign(claims: dict, key: str | None = None, algorithm: str | None = None) -> str:
+    return jwt.encode(claims, key or security.SECRET_KEY, algorithm=algorithm or security.ALGORITHM)
+
+
+def test_expired_access_token_is_rejected():
+    claims = {"user_id": str(uuid.uuid4()), "tid": str(uuid.uuid4())}
+    expired = _sign({**claims, "exp": datetime.now(UTC) - timedelta(seconds=1)})
+    assert security.decode_access_token(expired) is None
+
+
+def _tamper_signature(token: str) -> str:
+    header, payload, signature = token.split(".")
+    first = "A" if signature[0] != "A" else "B"  # the first char carries 6 full bits
+    return f"{header}.{payload}.{first}{signature[1:]}"
+
+
+@pytest.mark.parametrize(
+    "forge",
+    [
+        pytest.param(
+            lambda c: _sign(c, key="wrong-secret-key-0123456789abcdef"),  # gitleaks:allow
+            id="wrong-key",
+        ),
+        pytest.param(lambda c: _sign(c, algorithm="HS512"), id="other-alg"),
+        pytest.param(lambda c: jwt.encode(c, None, algorithm="none"), id="alg-none"),
+        pytest.param(lambda c: _tamper_signature(_sign(c)), id="tampered-signature"),
+        pytest.param(lambda c: "not-a-jwt", id="garbage"),
+    ],
+)
+def test_forged_or_malformed_access_token_is_rejected(forge):
+    claims = {
+        "user_id": str(uuid.uuid4()),
+        "tid": str(uuid.uuid4()),
+        "exp": datetime.now(UTC) + timedelta(hours=1),
+    }
+    assert security.decode_access_token(forge(claims)) is None
 
 
 def test_public_base_url_uses_resolved_host_and_configured_scheme_port(monkeypatch):
@@ -300,7 +354,7 @@ async def test_magic_link_from_a_cannot_be_redeemed_on_b(
     r = await client.get(f"/api/auth/magic-link/{link.token}", headers={"Host": tenant_a.host})
     assert r.status_code == 200
     access = r.json()["access_token"]
-    assert jwt.get_unverified_claims(access)["tid"] == str(tenant_a.id)
+    assert jwt.decode(access, options={"verify_signature": False})["tid"] == str(tenant_a.id)
 
     me = await client.get(
         "/api/users/me", headers={"Authorization": f"Bearer {access}", "Host": tenant_a.host}
