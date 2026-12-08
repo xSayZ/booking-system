@@ -30,9 +30,9 @@ def _concrete(path: str) -> str:
 async def test_plain_user_gets_403_on_every_admin_route(
     client, make_tenant, make_user, method, path
 ):
-    instance_id, _ = await make_tenant()
-    user = await make_user(instance_id)
-    r = await client.request(method, _concrete(path), headers=auth_header(user), json={})
+    tenant = await make_tenant()
+    user = await make_user(tenant)
+    r = await client.request(method, _concrete(path), headers=auth_header(user, tenant), json={})
     assert r.status_code == 403
 
 
@@ -47,38 +47,31 @@ async def test_unauthenticated_request_rejected_on_every_admin_route(
 
 @pytest.mark.parametrize("role", ["admin", "super_admin"])
 async def test_admin_can_read_admin_booking_queue(client, make_tenant, make_user, role):
-    instance_id, _ = await make_tenant()
-    admin = await make_user(
-        instance_id, is_admin=role == "admin", is_super_admin=role == "super_admin"
-    )
-    r = await client.get("/api/admin/bookings", headers=auth_header(admin))
+    tenant = await make_tenant()
+    admin = await make_user(tenant, is_admin=role == "admin", is_super_admin=role == "super_admin")
+    r = await client.get("/api/admin/bookings", headers=auth_header(admin, tenant))
     assert r.status_code == 200
     assert r.json() == []
 
 
 async def test_admin_can_create_room(client, make_tenant, make_user):
-    instance_id, location = await make_tenant()
-    admin = await make_user(instance_id, is_admin=True)
+    tenant = await make_tenant()
+    admin = await make_user(tenant, is_admin=True)
     r = await client.post(
         "/api/admin/rooms",
-        headers=auth_header(admin),
-        json={
-            "name": "Sim lab 1",
-            "location_id": str(location.id),
-            "instance_id": str(instance_id),
-        },
+        headers=auth_header(admin, tenant),
+        json={"name": "Sim lab 1", "location_id": str(tenant.location.id)},
     )
     assert r.status_code == 200
     assert r.json()["name"] == "Sim lab 1"
 
 
 @pytest.fixture
-def make_booking(db):
-    async def _make(owner, location) -> Booking:
+def make_booking():
+    async def _make(owner, tenant) -> Booking:
         start = datetime.now(UTC).replace(microsecond=0) + timedelta(days=1)
         booking = Booking(
-            instance_id=owner.instance_id,
-            location_id=location.id,
+            location_id=tenant.location.id,
             entity_id=uuid.uuid4(),
             entity_type="room",
             booked_by=owner.id,
@@ -87,59 +80,57 @@ def make_booking(db):
             status="confirmed",
             created_at=datetime.now(UTC),
         )
-        db.add(booking)
-        await db.commit()
+        tenant.db.add(booking)
+        await tenant.db.commit()
         return booking
 
     return _make
 
 
-async def _cancel(client, booking_id, user):
+async def _cancel(client, booking_id, user, tenant):
     return await client.request(
         "DELETE",
         f"/api/bookings/{booking_id}",
-        headers=auth_header(user),
+        headers=auth_header(user, tenant),
         json={"reason": "test"},
     )
 
 
-async def test_owner_can_cancel_own_booking(client, db, make_tenant, make_user, make_booking):
-    instance_id, location = await make_tenant()
-    owner = await make_user(instance_id)
-    booking = await make_booking(owner, location)
+async def test_owner_can_cancel_own_booking(client, make_tenant, make_user, make_booking):
+    tenant = await make_tenant()
+    owner = await make_user(tenant)
+    booking = await make_booking(owner, tenant)
 
-    r = await _cancel(client, booking.id, owner)
+    r = await _cancel(client, booking.id, owner, tenant)
 
     assert r.status_code == 200
-    await db.refresh(booking)
+    await tenant.db.refresh(booking)
     assert booking.status == "cancelled"
     assert booking.cancelled_by == owner.id
 
 
-async def test_admin_can_cancel_someone_elses_booking(
-    client, db, make_tenant, make_user, make_booking
-):
-    instance_id, location = await make_tenant()
-    owner = await make_user(instance_id)
-    admin = await make_user(instance_id, is_admin=True)
-    booking = await make_booking(owner, location)
+async def test_admin_can_cancel_someone_elses_booking(client, make_tenant, make_user, make_booking):
+    tenant = await make_tenant()
+    owner = await make_user(tenant)
+    admin = await make_user(tenant, is_admin=True)
+    booking = await make_booking(owner, tenant)
 
-    r = await _cancel(client, booking.id, admin)
+    r = await _cancel(client, booking.id, admin, tenant)
 
     assert r.status_code == 200
-    await db.refresh(booking)
+    await tenant.db.refresh(booking)
     assert booking.status == "cancelled"
     assert booking.cancelled_by == admin.id
 
 
-async def test_other_user_cannot_cancel_booking(client, db, make_tenant, make_user, make_booking):
-    instance_id, location = await make_tenant()
-    owner = await make_user(instance_id)
-    other = await make_user(instance_id)
-    booking = await make_booking(owner, location)
+async def test_other_user_cannot_cancel_booking(client, make_tenant, make_user, make_booking):
+    tenant = await make_tenant()
+    owner = await make_user(tenant)
+    other = await make_user(tenant)
+    booking = await make_booking(owner, tenant)
 
-    r = await _cancel(client, booking.id, other)
+    r = await _cancel(client, booking.id, other, tenant)
 
     assert r.status_code == 403
-    await db.refresh(booking)
+    await tenant.db.refresh(booking)
     assert booking.status == "confirmed"
