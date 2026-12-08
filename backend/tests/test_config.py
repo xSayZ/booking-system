@@ -13,7 +13,7 @@ from sqlalchemy.engine import URL
 
 import app.main as main_module
 from app.core import email as email_module
-from app.core import security
+from app.core import rate_limit
 from app.core.config import (
     DEV_SECRET_KEY,
     ConfigError,
@@ -90,7 +90,7 @@ def test_production_refuses_weak_or_default_secrets(override):
 def test_production_accepts_strong_secrets():
     assert _problems(STRONG) == []
     assert_safe_to_start(Settings.from_env(STRONG))
-    assert Settings.from_env(STRONG).jwt_secret == STRONG_KEY
+    assert Settings.from_env(STRONG).signing_key == STRONG_KEY
 
 
 def test_development_allows_dev_defaults_but_not_short_secrets():
@@ -101,30 +101,30 @@ def test_development_allows_dev_defaults_but_not_short_secrets():
     }
     settings = Settings.from_env(dev_defaults)  # SECRET_KEY unset
     assert settings.startup_problems() == []
-    assert settings.jwt_secret == DEV_SECRET_KEY
+    assert settings.signing_key == DEV_SECRET_KEY
     assert _problems({**dev_defaults, "SECRET_KEY": ENV_EXAMPLE_KEY}) == []
     assert _problems({**dev_defaults, "SECRET_KEY": "short"}) == [
         "SECRET_KEY must be set to at least 32 bytes"
     ]
 
 
-def test_missing_secret_key_cannot_sign_tokens_in_production():
+def test_missing_secret_key_cannot_be_used_in_production():
     with pytest.raises(ConfigError, match="SECRET_KEY"):
-        _ = Settings.from_env({}).jwt_secret
+        _ = Settings.from_env({}).signing_key
 
 
 @pytest.mark.parametrize("key", [ENV_EXAMPLE_KEY, DEV_SECRET_KEY])
-def test_dev_secret_key_cannot_sign_tokens_in_production_even_without_startup(monkeypatch, key):
+def test_dev_secret_key_cannot_be_used_in_production_even_without_startup(monkeypatch, key):
     """A process that skips the lifespan (worker, `--lifespan off`) still can't use it."""
     with pytest.raises(ConfigError, match="SECRET_KEY is a development default"):
-        _ = Settings.from_env({**STRONG, "SECRET_KEY": key}).jwt_secret
+        _ = Settings.from_env({**STRONG, "SECRET_KEY": key}).signing_key
     monkeypatch.delenv("APP_ENV", raising=False)
     monkeypatch.setenv("SECRET_KEY", key)
     with pytest.raises(ConfigError, match="development default"):
-        security.create_access_token(user_id=uuid.uuid4(), tenant_id=uuid.uuid4())
+        rate_limit.pseudonymise(uuid.uuid4(), "a@example.org")
     monkeypatch.setenv("APP_ENV", "development")
     get_settings.cache_clear()
-    assert security.create_access_token(user_id=uuid.uuid4(), tenant_id=uuid.uuid4())
+    assert rate_limit.pseudonymise(uuid.uuid4(), "a@example.org")
 
 
 @pytest.mark.parametrize(
@@ -195,6 +195,29 @@ async def test_app_refuses_to_boot_in_production_with_a_default_secret(monkeypat
     get_settings.cache_clear()
     async with lifespan(main_module.app):
         assert touched == ["control plane"]
+
+
+def test_production_without_trusted_proxy_hops_warns_but_starts(caplog):
+    """P0-7 review: behind nginx with TRUSTED_PROXY_HOPS=0 a whole tenant shares one per-IP
+    magic-link bucket. Warn (staging may run without a proxy), don't refuse."""
+    with caplog.at_level(logging.WARNING, logger="app.core.config"):
+        assert_safe_to_start(Settings.from_env(STRONG))
+    [record] = [r for r in caplog.records if "TRUSTED_PROXY_HOPS" in r.getMessage()]
+    assert record.levelno == logging.WARNING
+    assert STRONG_KEY not in caplog.text and STRONG_MASTER not in caplog.text
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="app.core.config"):
+        assert_safe_to_start(Settings.from_env({**STRONG, "TRUSTED_PROXY_HOPS": "1"}))
+        assert_safe_to_start(Settings.from_env({**STRONG, **DEV}))
+    assert "TRUSTED_PROXY_HOPS" not in caplog.text
+
+
+def test_per_ip_magic_link_limit_allows_a_hospital_behind_one_nat():
+    """Many staff share one public IP: the per-IP default must not lock them out."""
+    settings = Settings.from_env({})
+    assert settings.magic_link_rate_per_ip >= 300
+    assert settings.magic_link_rate_per_email == 5
 
 
 def test_tenancy_tools_refuse_dev_master_secret_in_production():

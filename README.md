@@ -33,7 +33,9 @@ The backend reads all configuration from environment variables into one `Setting
 | Variable | Default | |
 |---|---|---|
 | `APP_ENV` | `production` | `development` or `production`. Production refuses dev defaults; dev compose sets `development` |
-| `SECRET_KEY` | none (dev: built-in) | JWT signing key, at least 32 bytes. Production refuses a missing, short or repo-default value, at startup and on every token signed or verified |
+| `SECRET_KEY` | none (dev: built-in) | HMAC key for the pseudonymised rate-limit keys, at least 32 bytes. Production refuses a missing, short or repo-default value, at startup and on every use. (Sessions are opaque Redis sessions in an httpOnly cookie, [ADR 0003](docs/adr/0003-sessions.md); no JWTs) |
+| `MAGIC_LINK_RATE_PER_EMAIL`, `MAGIC_LINK_RATE_PER_IP`, `MAGIC_LINK_RATE_WINDOW_SECONDS` | `5`, `300`, `900` | Magic-link requests allowed per address and per client IP, per tenant and window. The per-IP limit is high on purpose: hospital networks NAT all staff behind one address. Over the limit: 429 with `Retry-After` |
+| `TRUSTED_PROXY_HOPS` | `0` | Reverse proxies in front of the app that append to `X-Forwarded-For`. `0` ignores the header (client IP = TCP peer). Behind nginx, set `1` or every client shares one per-IP limit (ADR 0003); production logs a startup warning while it is `0` |
 | `TENANT_DB_MASTER_SECRET` | none | Derives tenant DB passwords, at least 32 bytes everywhere. Production refuses the compose dev default |
 | `CONTROL_DATABASE_URL` | `control_app@db/booking_control` | App's read-only control-plane connection. Production refuses the compose dev password |
 | `CONTROL_APP_DB_ROLE`, `CONTROL_APP_DB_PASSWORD` | `control_app`, none | Set by the control-plane migrations (CLI). Production refuses the compose dev password |

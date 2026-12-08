@@ -9,6 +9,7 @@ Error messages name variables, never their values: `hide_input_in_errors` keeps 
 URLs with passwords out of validation errors, and our own checks only print names.
 """
 
+import logging
 from collections.abc import Mapping
 from functools import lru_cache
 from typing import Literal
@@ -19,7 +20,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
-MIN_SECRET_BYTES = 32  # HMAC keys: PyJWT warns below this for HS256
+logger = logging.getLogger(__name__)
+
+MIN_SECRET_BYTES = 32  # HMAC-SHA256 key: at least the hash's output size
 
 # Used only when APP_ENV=development and SECRET_KEY is unset. Public: production refuses it.
 DEV_SECRET_KEY = "dev-only-secret-key-not-for-production-0123456789"  # noqa: S105  # gitleaks:allow
@@ -48,8 +51,19 @@ class Settings(BaseSettings):
 
     app_env: Literal["development", "production"] = "production"
 
-    # Auth. No default: production must set it (development falls back to DEV_SECRET_KEY).
+    # HMAC key (pseudonymised rate-limit keys). No default: production must set it
+    # (development falls back to DEV_SECRET_KEY). Sessions don't use it (ADR 0003).
     secret_key: str | None = Field(default=None, repr=False)
+    # Magic-link requests per window, per email and per client IP, per tenant (ADR 0003).
+    # The per-IP limit is generous: hospital and municipal networks put all staff behind one
+    # NAT address. The per-email limit is what bounds mail bombing of one address.
+    magic_link_rate_window_seconds: int = Field(default=15 * 60, ge=1)
+    magic_link_rate_per_email: int = Field(default=5, ge=1)
+    magic_link_rate_per_ip: int = Field(default=300, ge=1)
+    # Number of reverse proxies in front of the app that append to X-Forwarded-For. 0 (the
+    # default) ignores the header: the client IP is the TCP peer. N trusts the N-th entry
+    # from the right, i.e. the address the outermost of our proxies saw (ADR 0003).
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=10)
     # Scheme and port of links in emails; the host is always the tenant's (resolver).
     base_url: str = "http://localhost:3000"
     # Comma-separated origins allowed cross-origin with credentials. Empty (default) = no
@@ -100,10 +114,21 @@ class Settings(BaseSettings):
         return self.app_env != "development"
 
     @property
-    def jwt_secret(self) -> str:
-        """The JWT signing key. Raises `ConfigError` if missing, short, or (in production) a
-        development default. Checked on every use, so a process that skips the app's startup
-        check (a worker, `--lifespan off`) still can't sign with a published key."""
+    def session_cookie_name(self) -> str:
+        """`__Host-session` (Secure, host-only) in production. Browsers refuse `__Host-` and
+        `Secure` cookies over plain http, so development (http://demo.localhost) uses a
+        different name without `Secure`. Production never reads the development name."""
+        return "__Host-session" if self.is_production else "dev_session"
+
+    @property
+    def session_cookie_secure(self) -> bool:
+        return self.is_production
+
+    @property
+    def signing_key(self) -> str:
+        """The HMAC key (SECRET_KEY). Raises `ConfigError` if missing, short, or (in
+        production) a development default. Checked on every use, so a process that skips the
+        app's startup check (a worker, `--lifespan off`) still can't use a published key."""
         key = self.secret_key
         if key is None and not self.is_production:
             key = DEV_SECRET_KEY
@@ -140,7 +165,7 @@ class Settings(BaseSettings):
         """Why the app must not start with these settings (empty if fine). Names only."""
         problems: list[str] = []
         try:
-            _ = self.jwt_secret
+            _ = self.signing_key
         except ConfigError as exc:
             problems.append(str(exc))
         if len(self.tenant_db_master_secret.encode()) < MIN_SECRET_BYTES:
@@ -158,9 +183,20 @@ class Settings(BaseSettings):
             problems.extend(self.production_secret_problems())
         return problems
 
+    def startup_warnings(self) -> list[str]:
+        """Settings that are allowed but probably wrong (logged at startup). Names only."""
+        warnings: list[str] = []
+        if self.is_production and self.trusted_proxy_hops == 0:
+            # Not refused: staging may legitimately run without a proxy (ADR 0003).
+            warnings.append(
+                "TRUSTED_PROXY_HOPS is 0: X-Forwarded-For is ignored. Behind a reverse proxy, "
+                "every client shares one magic-link rate-limit bucket per tenant"
+            )
+        return warnings
+
     def production_secret_problems(self) -> list[str]:
         """Dev defaults that production refuses (APP_ENV is not development)."""
-        # SECRET_KEY: checked by `jwt_secret` (also outside startup).
+        # SECRET_KEY: checked by `signing_key` (also outside startup).
         problems = []
         if self.tenant_db_master_secret in KNOWN_DEV_SECRETS:
             problems.append("TENANT_DB_MASTER_SECRET is a development default")
@@ -193,7 +229,11 @@ def get_settings() -> Settings:
 
 
 def assert_safe_to_start(settings: Settings | None = None) -> None:
-    """Raise `ConfigError` listing every unsafe setting (by name). Called at app startup."""
-    problems = (settings or get_settings()).startup_problems()
+    """Raise `ConfigError` listing every unsafe setting (by name), then log a warning for
+    each risky one (`startup_warnings`). Called at app startup."""
+    settings = settings or get_settings()
+    problems = settings.startup_problems()
     if problems:
         raise ConfigError("refusing to start: " + "; ".join(problems))
+    for warning in settings.startup_warnings():
+        logger.warning("%s", warning)

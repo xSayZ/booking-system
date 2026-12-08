@@ -36,13 +36,25 @@
 
       <!-- Right side -->
       <div class="flex items-center gap-5">
-        <!-- User pill -->
-        <div class="flex items-center gap-[9px] px-[14px] py-[6px] pl-2 bg-surface border border-border rounded-full text-[0.85rem] font-medium cursor-pointer transition-colors hover:border-[#ccc]">
-          <div class="w-7 h-7 bg-rjl-red rounded-full flex items-center justify-center text-[0.72rem] font-bold text-white">
+        <!-- User pill (below sm only the initials show; the name stays for screen readers) -->
+        <div class="flex items-center gap-[9px] px-[14px] py-[6px] pl-2 bg-surface border border-border rounded-full text-[0.85rem] font-medium transition-colors hover:border-[#ccc]">
+          <div class="w-7 h-7 bg-rjl-red rounded-full flex items-center justify-center text-[0.72rem] font-bold text-white" aria-hidden="true">
             {{ auth.initials }}
           </div>
-          {{ auth.user?.name }}
+          <span class="sr-only sm:not-sr-only">{{ auth.user?.name }}</span>
         </div>
+
+        <!-- Sign out (spec: docs/design/specs/P0-7-sign-out.md) -->
+        <button
+          v-if="auth.isAuthenticated"
+          type="button"
+          class="min-h-[44px] sm:min-h-0 whitespace-nowrap text-[0.88rem] font-medium text-[#555] bg-white px-[14px] py-[7px] rounded-[8px] border border-border transition-colors duration-150 ease-out motion-reduce:transition-none hover:bg-surface hover:text-[#1C1C1C] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1A1D1F]"
+          :disabled="signingOut"
+          :aria-busy="signingOut"
+          @click="onSignOut"
+        >
+          {{ signingOut ? t('auth.signingOut') : t('auth.signOut') }}
+        </button>
       </div>
     </nav>
 
@@ -60,6 +72,17 @@
 <script setup lang="ts">
 const year = new Date().getFullYear()
 const auth = useAuthStore()
+const { t } = useI18n()
+const signingOut = ref(false)
+
+async function onSignOut() {
+  signingOut.value = true
+  try {
+    await auth.logout() // clears the user and goes to / even if the request fails
+  } finally {
+    signingOut.value = false
+  }
+}
 
 const navLinks = [
   { to: '/dashboard', label: 'Min sida' },

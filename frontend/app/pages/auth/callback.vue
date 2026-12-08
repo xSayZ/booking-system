@@ -39,6 +39,8 @@
 </template>
 
 <script setup lang="ts">
+import type { ApiUser } from '~/stores/auth'
+
 definePageMeta({ layout: 'auth' })
 
 type CallbackState = 'loading' | 'success' | 'error'
@@ -46,7 +48,7 @@ type CallbackState = 'loading' | 'success' | 'error'
 const state = ref<CallbackState>('loading')
 const route = useRoute()
 const auth = useAuthStore()
-const config = useRuntimeConfig()
+const api = useApi()
 
 onMounted(async () => {
   const token = route.query.token as string
@@ -57,12 +59,14 @@ onMounted(async () => {
   }
 
   try {
-    const data = await $fetch<{ access_token: string }>(`/api/auth/magic-link/${token}`, {
-      baseURL: config.public.apiBase,
-    })
-
-    auth.setToken(data.access_token)
-    await auth.fetchUser()
+    // Sets the httpOnly session cookie and returns the signed-in user (ADR 0003). A POST
+    // (with useApi's X-Requested-With header), never a GET: no login CSRF.
+    const data = await api.post<ApiUser>(
+      '/api/auth/magic-link/exchange',
+      { token },
+      { redirectOn401: false },
+    )
+    auth.setUser(data)
 
     state.value = 'success'
     await new Promise(r => setTimeout(r, 800))

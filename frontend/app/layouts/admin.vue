@@ -61,7 +61,7 @@
           <span class="absolute top-[5px] right-[5px] w-[5px] h-[5px] rounded-full bg-rjl-red border-[1.5px] border-[#0F1117]" />
         </button>
         <div class="w-px h-[22px] bg-white/[0.08] mx-[3px]" />
-        <div class="flex items-center gap-[7px] px-[9px] py-[3px] pl-[5px] bg-white/[0.07] border border-white/10 rounded-full cursor-pointer transition-all hover:bg-white/12">
+        <div class="flex items-center gap-[7px] px-[9px] py-[3px] pl-[5px] bg-white/[0.07] border border-white/10 rounded-full transition-all hover:bg-white/12">
           <div class="w-[22px] h-[22px] rounded-full bg-rjl-red flex items-center justify-center text-[0.55rem] font-bold text-white flex-shrink-0">
             {{ auth.initials }}
           </div>
@@ -145,6 +145,21 @@
               <div class="text-[0.62rem] text-white/30">Tillbaka till Min sida</div>
             </div>
           </NuxtLink>
+
+          <!-- Sign out (spec: docs/design/specs/P0-7-sign-out.md) -->
+          <button
+            v-if="auth.isAuthenticated"
+            type="button"
+            class="m-2 mt-0 w-[calc(100%-1rem)] min-h-[44px] rounded-[6px] border border-white/10 bg-transparent px-3 flex items-center gap-[9px] whitespace-nowrap text-left text-[0.75rem] font-semibold text-white/75 transition-colors duration-150 ease-out motion-reduce:transition-none hover:bg-white/[0.09] hover:border-white/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            :disabled="signingOut"
+            :aria-busy="signingOut"
+            @click="onSignOut"
+          >
+            <svg class="w-[13px] h-[13px] flex-shrink-0" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/>
+            </svg>
+            {{ signingOut ? t('auth.signingOut') : t('auth.signOut') }}
+          </button>
         </div>
       </aside>
 
@@ -161,6 +176,18 @@
 import { useAuthStore } from '~/stores/auth'
 
 const auth = useAuthStore()
+const { t } = useI18n()
+const signingOut = ref(false)
+
+async function onSignOut() {
+  signingOut.value = true
+  try {
+    await auth.logout() // clears the user and goes to / even if the request fails
+  } finally {
+    signingOut.value = false
+  }
+}
+
 const search = ref('')
 const sidebarOpen = ref(false)
 const activeLocation = ref('all')
