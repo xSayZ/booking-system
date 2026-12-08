@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.booking_engine import admin_modify_booking, cancel_booking, create_booking
 from app.core.database import get_db
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_role
 from app.core.redis import redis_client
 from app.models.booking import Booking
 from app.models.user import User
@@ -136,9 +136,8 @@ async def modify_booking(
     booking_id: UUID,
     payload: BookingModify,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("admin")),
 ):
-    # TODO: add proper admin permission check when roles are built
     booking = await admin_modify_booking(
         db=db,
         redis=redis_client,
@@ -158,7 +157,7 @@ async def modify_booking(
 async def acknowledge_booking(
     booking_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("admin")),
 ):
     result = await db.execute(select(Booking).where(Booking.id == booking_id))
     booking = result.scalar_one_or_none()
@@ -180,7 +179,7 @@ async def acknowledge_booking(
 async def flag_booking(
     booking_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("admin")),
 ):
     result = await db.execute(select(Booking).where(Booking.id == booking_id))
     booking = result.scalar_one_or_none()

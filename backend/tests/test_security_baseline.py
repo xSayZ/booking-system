@@ -12,9 +12,6 @@ from tests.conftest import auth_header
 pytestmark = pytest.mark.integration
 
 # Known holes. raises=AssertionError: an unrelated crash must NOT count as "still broken".
-KNOWN_P0_1 = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="P0-1: admin endpoints have no role check"
-)
 KNOWN_P0_2 = pytest.mark.xfail(
     strict=True, raises=AssertionError, reason="P0-2: queries are not scoped to the user's tenant"
 )
@@ -30,7 +27,6 @@ async def test_unauthenticated_requests_are_rejected(client):
     assert r.status_code in (401, 403)
 
 
-@KNOWN_P0_1
 async def test_non_admin_cannot_read_admin_booking_queue(client, make_tenant, make_user):
     instance_id, _ = await make_tenant()
     user = await make_user(instance_id)
@@ -38,7 +34,6 @@ async def test_non_admin_cannot_read_admin_booking_queue(client, make_tenant, ma
     assert r.status_code == 403
 
 
-@KNOWN_P0_1
 async def test_non_admin_cannot_create_rooms(client, make_tenant, make_user):
     instance_id, location = await make_tenant()
     user = await make_user(instance_id)

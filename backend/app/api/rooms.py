@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_role
 from app.models.room import Room
 from app.models.user import User
 
@@ -74,7 +74,7 @@ async def get_room(
 async def create_room(
     payload: RoomCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("admin")),
 ):
     room = Room(**payload.model_dump())
     db.add(room)

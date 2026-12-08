@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_role
 from app.models.resource import Resource
 from app.models.user import User
 
@@ -80,7 +80,7 @@ async def get_resource(
 async def create_resource(
     payload: ResourceCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("admin")),
 ):
     resource = Resource(**payload.model_dump())
     db.add(resource)
@@ -93,7 +93,7 @@ async def create_resource(
 async def create_resources_bulk(
     payload: ResourceBulkCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("admin")),
 ):
     resources = [Resource(**r.model_dump()) for r in payload.resources]
     db.add_all(resources)
@@ -107,7 +107,7 @@ async def create_resources_bulk(
 async def delete_resources_bulk(
     payload: ResourceBulkDelete,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("admin")),
 ):
     result = await db.execute(select(Resource).where(Resource.id.in_(payload.ids)))
     resources = result.scalars().all()
@@ -123,7 +123,7 @@ async def delete_resources_bulk(
 async def restore_resource(
     resource_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("admin")),
 ):
     result = await db.execute(select(Resource).where(Resource.id == resource_id))
     resource = result.scalar_one_or_none()

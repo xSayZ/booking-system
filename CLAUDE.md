@@ -63,6 +63,12 @@ alembic upgrade head && alembic check    # migrations match models
 # Frontend checks (same as CI)
 cd frontend && npm ci && npx nuxi typecheck && npm run generate
 ```
+**No local Python?** `scripts/ci-backend.sh` runs every backend CI step (lint, format, tests
+incl. integration, migrations, audit) in Docker with a throwaway Postgres. Extra args go to
+pytest, e.g. `scripts/ci-backend.sh -k admin`. Frontend in Docker:
+`docker run --rm -v "$(pwd -W)/frontend:/src:ro" node:22-alpine sh -c 'cp -r /src /w && cd /w && npm ci && npx nuxi typecheck && npm run generate'`
+(Git Bash: prefix with `MSYS_NO_PATHCONV=1`).
+
 Throwaway test DB: `docker run -d --rm --name booking-testdb -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=test -p 55432:5432 postgres:16-alpine`
 
 ## Git & CI

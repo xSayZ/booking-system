@@ -6,11 +6,12 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_role
 from app.models.bookable_window import BookableWindow
 from app.models.user import User
 
-router = APIRouter(tags=["windows"])
+# Admin-only router (ADR 0002).
+router = APIRouter(tags=["windows"], dependencies=[Depends(require_role("admin"))])
 
 
 class WindowCreate(BaseModel):

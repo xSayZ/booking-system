@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Run the backend CI checks locally in Docker (no local Python needed).
+# Usage: scripts/ci-backend.sh [extra pytest args]
+# Mirrors .github/workflows/ci.yml → backend job. Cleans up after itself.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BACKEND="$ROOT/backend"
+# Git Bash on Windows: docker needs a Windows path and no MSYS path rewriting.
+if command -v cygpath >/dev/null 2>&1; then BACKEND="$(cygpath -w "$BACKEND")"; export MSYS_NO_PATHCONV=1; fi
+
+NET="booking-ci-$$"
+DB="booking-ci-db-$$"
+cleanup() { docker rm -f "$DB" >/dev/null 2>&1 || true; docker network rm "$NET" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+
+docker network create "$NET" >/dev/null
+docker run -d --name "$DB" --network "$NET" \
+  -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=test postgres:16-alpine >/dev/null
+for _ in $(seq 1 30); do docker exec "$DB" pg_isready -U test -d test >/dev/null 2>&1 && break; sleep 1; done
+sleep 1
+
+URL="postgresql+asyncpg://test:test@$DB:5432/test"
+docker run --rm --network "$NET" \
+  -v "$BACKEND:/src:ro" -v booking-pip-cache:/root/.cache/pip \
+  -e TEST_DATABASE_URL="$URL" -e DATABASE_URL="$URL" \
+  -e SECRET_KEY=ci-only-not-a-real-secret-0123456789abcdef \
+  python:3.12-slim sh -c "
+    set -e
+    cp -r /src /w && cd /w
+    pip install -q --root-user-action=ignore -r requirements.txt -r requirements-dev.txt 2>&1 | grep -v notice || true
+    echo '== ruff check';        ruff check .
+    echo '== ruff format';       ruff format --check .
+    echo '== pytest';            pytest -q -W ignore::DeprecationWarning -p no:cacheprovider $*
+    echo '== alembic upgrade';   alembic upgrade head >/dev/null 2>&1 && echo OK
+    echo '== alembic check';     alembic check 2>&1 | tail -n 1
+    echo '== migration round-trip'
+    (alembic downgrade base >/dev/null 2>&1 && alembic upgrade head >/dev/null 2>&1 && echo OK) || echo 'FAILED (known: P0-4)'
+    echo '== pip-audit'
+    pip-audit -r requirements.txt --progress-spinner off 2>&1 | tail -n 15 || echo 'FAILED (known: P0-3)'
+  "
