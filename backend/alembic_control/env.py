@@ -19,8 +19,13 @@ if config.config_file_name is not None:
 
 target_metadata = ControlBase.metadata
 
-CONTROL_DATABASE_URL = os.environ.get(
-    "CONTROL_DATABASE_URL", "postgresql+asyncpg://booking:booking@db:5432/booking_control"
+# Runs as the control-plane admin (it creates tables and the app's read-only role), not as
+# the app's runtime `control_app` role.
+CONTROL_DATABASE_URL = (
+    os.environ.get("CONTROL_ADMIN_DATABASE_URL")
+    or os.environ.get(
+        "CONTROL_DATABASE_URL", "postgresql+asyncpg://booking:booking@db:5432/booking_control"
+    )
 ).replace("postgresql+asyncpg", "postgresql+psycopg2")
 
 

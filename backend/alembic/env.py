@@ -3,9 +3,11 @@
 Which database is migrated, in order of precedence:
 1. `config.attributes["tenant_url"]`: set by `app.tenancy.provisioning` (programmatic).
 2. `alembic -x tenant=<slug> ...`: looks the tenant up in the control plane
-   (CONTROL_DATABASE_URL) and connects as the tenant's own role (TENANT_DB_* settings).
-3. DATABASE_URL: the dev/default database only. P0-2c replaces this with
-   `python -m app.tenancy migrate --all`, and then a bare `alembic upgrade` should refuse.
+   (CONTROL_ADMIN_DATABASE_URL, else CONTROL_DATABASE_URL) and connects as the tenant's own
+   role (TENANT_DB_* settings).
+3. A bare `alembic ...`: only with APP_ENV=development and an explicit DATABASE_URL (a
+   scratch database, e.g. for `alembic revision --autogenerate`). Anywhere else it refuses:
+   use `python -m app.tenancy migrate --all` or `-x tenant=<slug>`.
 """
 
 import os
@@ -35,21 +37,25 @@ def _database_url():
         return url
     slug = context.get_x_argument(as_dictionary=True).get("tenant")
     if slug:
-        from app.tenancy.control_db import CONTROL_DATABASE_URL
         from app.tenancy.credentials import (
             HmacTenantCredentials,
             load_tenant_db_settings,
             tenant_db_url,
         )
-        from app.tenancy.provisioning import lookup_tenant_database
+        from app.tenancy.provisioning import control_admin_url, lookup_tenant_database
 
         settings = load_tenant_db_settings()
-        db = lookup_tenant_database(CONTROL_DATABASE_URL, slug)
+        db = lookup_tenant_database(control_admin_url(), slug)
         credentials = HmacTenantCredentials(settings.master_secret)
         return tenant_db_url(db, settings, credentials, drivername="postgresql+psycopg2")
-    return os.environ.get(
-        "DATABASE_URL", "postgresql+asyncpg://booking:booking@db:5432/booking"
-    ).replace("postgresql+asyncpg", "postgresql+psycopg2")
+    url = os.environ.get("DATABASE_URL")
+    if os.environ.get("APP_ENV") != "development" or not url:
+        raise RuntimeError(
+            "Refusing a bare `alembic` run: tenant databases are migrated with "
+            "`python -m app.tenancy migrate --all` (or `alembic -x tenant=<slug> ...`). "
+            "A bare run needs APP_ENV=development and an explicit DATABASE_URL."
+        )
+    return url.replace("postgresql+asyncpg", "postgresql+psycopg2")
 
 
 DATABASE_URL = _database_url()

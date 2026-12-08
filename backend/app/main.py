@@ -12,6 +12,7 @@ from app.api.resources import router as resources_router
 from app.api.rooms import router as rooms_router
 from app.api.users import router as users_router
 from app.api.windows import router as windows_router
+from app.tenancy.control_db import assert_control_role_is_read_only
 from app.tenancy.registry import dispose_engine_registry, get_engine_registry
 
 
@@ -19,6 +20,8 @@ from app.tenancy.registry import dispose_engine_registry, get_engine_registry
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Refuse to start without a strong TENANT_DB_MASTER_SECRET (raises TenantConfigError).
     get_engine_registry()
+    # ... or with a control-plane role that could write it (raises ControlPlaneConfigError).
+    await assert_control_role_is_read_only()
     yield
     await dispose_engine_registry()
 
