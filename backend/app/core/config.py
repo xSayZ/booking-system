@@ -72,13 +72,19 @@ class Settings(BaseSettings):
 
     redis_url: str = Field(default="redis://redis:6379", repr=False)  # may hold a password
 
-    # Email. STARTTLS is on unless explicitly disabled (dev Mailhog doesn't support it).
+    # Email, sent by the Celery worker (app.workers, ADR 0004). STARTTLS is on unless
+    # explicitly disabled (dev Mailhog doesn't support it). SMTP_USE_TLS switches to implicit
+    # TLS (usually port 465) instead; STARTTLS is then not used.
     smtp_host: str = ""
     smtp_port: int = Field(default=587, ge=1, le=65535)
     smtp_user: str = Field(default="", repr=False)
     smtp_pass: str = Field(default="", repr=False)
     smtp_from: str = "noreply@example.com"
     smtp_starttls: bool = True
+    smtp_use_tls: bool = False
+    # Magic links are the only way to log in, so production refuses to start without
+    # SMTP_HOST. This explicit opt-out allows a no-mail deployment (nobody can log in by link).
+    allow_no_smtp: bool = False
 
     # Control plane (ADR 0001). The app reads it as the read-only role; the CLI and
     # control-plane migrations write it with the admin URL.
@@ -119,6 +125,11 @@ class Settings(BaseSettings):
         `Secure` cookies over plain http, so development (http://demo.localhost) uses a
         different name without `Secure`. Production never reads the development name."""
         return "__Host-session" if self.is_production else "dev_session"
+
+    @property
+    def smtp_encrypted(self) -> bool:
+        """Mail to the SMTP server is encrypted: implicit TLS or STARTTLS."""
+        return self.smtp_use_tls or self.smtp_starttls
 
     @property
     def session_cookie_secure(self) -> bool:
@@ -176,9 +187,12 @@ class Settings(BaseSettings):
             _ = self.cors_origin_list
         except ConfigError as exc:
             problems.append(str(exc))
-        if self.is_production and self.smtp_host and not self.smtp_starttls:
+        if self.is_production and self.smtp_host and not self.smtp_encrypted:
             # Magic links are bearer credentials: never send them in plaintext.
-            problems.append("SMTP_STARTTLS must be on in production")
+            problems.append("SMTP_STARTTLS must be on in production (or SMTP_USE_TLS)")
+        if self.is_production and not self.smtp_host and not self.allow_no_smtp:
+            # Without email nobody can log in (magic link only); ALLOW_NO_SMTP opts out.
+            problems.append("SMTP_HOST must be set in production (or ALLOW_NO_SMTP=true)")
         if self.is_production:
             problems.extend(self.production_secret_problems())
         return problems

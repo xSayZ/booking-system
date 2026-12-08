@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the backend CI checks locally in Docker (no local Python needed).
-# Usage: scripts/ci-backend.sh [extra pytest args]
+# Usage: scripts/ci-backend.sh [extra pytest args], e.g. -k "admin or tenancy"
+# (passed to the container's shell as positional parameters, so quoting survives).
 # Mirrors .github/workflows/ci.yml → backend job. Cleans up after itself.
 set -euo pipefail
 
@@ -43,7 +44,7 @@ docker run --rm --network "$NET" \
     pip install -q --root-user-action=ignore -r requirements.txt -r requirements-dev.txt 2>&1 | grep -v notice || true
     echo '== ruff check';        ruff check .
     echo '== ruff format';       ruff format --check .
-    echo '== pytest';            pytest -q -W ignore::DeprecationWarning -p no:cacheprovider $*
+    echo '== pytest';            pytest -q -W ignore::DeprecationWarning -p no:cacheprovider \"\$@\"
     echo '== control plane: alembic upgrade + check + round-trip'
     alembic -c alembic_control.ini upgrade head
     alembic -c alembic_control.ini check
@@ -78,4 +79,4 @@ docker run --rm --network "$NET" \
     echo OK
     echo '== pip-audit'
     pip-audit -r requirements.txt --progress-spinner off
-  "
+  " sh "$@"

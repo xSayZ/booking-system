@@ -10,6 +10,21 @@ x-tenant-db: &tenant-db
   # Blank, so a DATABASE_URL left in an old infra/.env can't point a bare `alembic` at it.
   DATABASE_URL: ""
 
+# Runtime settings shared by the API (`backend`) and the Celery worker (`worker`, ADR 0004):
+# the worker sends the email, the API only queues it.
+x-app-runtime: &app-runtime
+  # APP_ENV defaults to production, which refuses the dev defaults in this file.
+  APP_ENV: development
+  # Mailhog (UI http://localhost:8025). It has no TLS, so STARTTLS (on by default) is off
+  # here. Without SMTP_HOST, development sends nothing and logs a notice only (production
+  # refuses to start unless ALLOW_NO_SMTP=true).
+  SMTP_HOST: ${SMTP_HOST:-mailhog}
+  SMTP_PORT: ${SMTP_PORT:-1025}
+  SMTP_STARTTLS: ${SMTP_STARTTLS:-false}
+  # Runtime only: the read-only control-plane role (created by the control-plane
+  # migrations) and the tenant roles. No admin URLs in the app's environment.
+  CONTROL_DATABASE_URL: postgresql+asyncpg://control_app:${CONTROL_APP_DB_PASSWORD:-dev-only-control-app-password}@db:5432/${CONTROL_POSTGRES_DB:-booking_control}
+
 services:
   backend:
     build:
@@ -18,20 +33,10 @@ services:
     volumes:
       - ../backend:/app        # Hot reload — code changes apply instantly
     ports:
-      - "8000:8000"            # /api/health and /api/docs work on any host; tenant routes need a tenant host
+      - "127.0.0.1:8000:8000"  # /api/health and /api/docs work on any host; tenant routes need a tenant host
     env_file: .env
     environment:
-      <<: *tenant-db
-      # APP_ENV defaults to production, which refuses the dev defaults in this file.
-      APP_ENV: development
-      # Mailhog (UI http://localhost:8025). It has no TLS, so STARTTLS (on by default) is
-      # off here. Without SMTP_HOST the app sends nothing and logs a notice only.
-      SMTP_HOST: ${SMTP_HOST:-mailhog}
-      SMTP_PORT: ${SMTP_PORT:-1025}
-      SMTP_STARTTLS: ${SMTP_STARTTLS:-false}
-      # Runtime only: the read-only control-plane role (created by the control-plane
-      # migrations) and the tenant roles. No admin URLs in the app's environment.
-      CONTROL_DATABASE_URL: postgresql+asyncpg://control_app:${CONTROL_APP_DB_PASSWORD:-dev-only-control-app-password}@db:5432/${CONTROL_POSTGRES_DB:-booking_control}
+      <<: [*tenant-db, *app-runtime]
     depends_on:
       tenant-bootstrap:
         condition: service_completed_successfully
@@ -77,12 +82,13 @@ services:
       - ../frontend:/app
       - /app/node_modules      # Don't overwrite node_modules with host
     ports:
-      - "3000:3000"            # open http://demo.localhost:3000 (the tenant comes from the host)
+      - "127.0.0.1:3000:3000"  # open http://demo.localhost:3000 (the tenant comes from the host)
     env_file: .env
     environment:
       NUXT_DEV_API_PROXY: http://backend:8000   # /api is proxied here with the original Host
     depends_on: [backend]
-    command: npm run dev -- --host 0.0.0.0
+    # Listen on all interfaces, or the dev server is unreachable from the host.
+    command: npx nuxt dev --host 0.0.0.0
 
   db:
     image: postgres:16-alpine
@@ -95,7 +101,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "5432:5432"            # Expose so you can connect with TablePlus/DBeaver
+      - "127.0.0.1:5432:5432"  # Local only: connect with TablePlus/DBeaver from this machine
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d postgres"]
       interval: 5s
@@ -122,14 +128,17 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"  # Local only: holds sessions and the job queue
 
   mailhog:
     image: mailhog/mailhog
     ports:
-      - "1025:1025"   # SMTP
-      - "8025:8025"   # Web UI
+      - "127.0.0.1:1025:1025"   # SMTP (local only)
+      - "127.0.0.1:8025:8025"   # Web UI (local only: shows every magic link)
 
+  # Celery worker (ADR 0004): sends the email the API queues (magic links, booking
+  # confirmations and cancellations). Broker: the same Redis. Code changes need a restart:
+  #   docker compose -f infra/docker-compose.dev.yml restart worker
   worker:
     build:
       context: ../backend
@@ -138,11 +147,15 @@ services:
       - ../backend:/app
     env_file: .env
     environment:
-      # Same config as the backend (P0-9 makes this a real Celery worker).
-      <<: *tenant-db
-      APP_ENV: development
-    depends_on: [db, redis]
-    command: celery -A app.workers.celery_app worker --loglevel=info
+      <<: [*tenant-db, *app-runtime]
+    depends_on:
+      tenant-bootstrap:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+      mailhog:
+        condition: service_started
+    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=2
 
 volumes:
   postgres_data:

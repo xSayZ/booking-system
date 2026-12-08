@@ -8,4 +8,5 @@ RUN npm install
 COPY . .
 
 EXPOSE 3000
-CMD ["npm", "run", "dev"]
+# Listen on all interfaces, or the dev server is unreachable from outside the container.
+CMD ["npx", "nuxt", "dev", "--host", "0.0.0.0"]

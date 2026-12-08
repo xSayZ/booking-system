@@ -20,6 +20,7 @@ tenant (slot A first, then B) with `host_for(tenant_id)` in the control plane, a
 `get_db` and an engine registry that connects with each tenant's own role.
 """
 
+import json
 import os
 import secrets
 import uuid
@@ -60,7 +61,7 @@ os.environ.setdefault("SECRET_KEY", "test-only-secret-key-0123456789abcdef")
 
 from app.api import auth as auth_api  # noqa: E402
 from app.api import bookings as bookings_api  # noqa: E402
-from app.core import rate_limit, sessions  # noqa: E402
+from app.core import notifications, rate_limit, sessions  # noqa: E402
 from app.core.config import get_settings  # noqa: E402
 from app.core.database import Base  # noqa: E402
 from app.main import app  # noqa: E402
@@ -71,6 +72,7 @@ from app.tenancy.credentials import (  # noqa: E402
     TenantDbSettings,
     tenant_db_url,
 )
+from app.tenancy.jobs import JobTenancy  # noqa: E402
 from app.tenancy.lifecycle import LifecycleContext  # noqa: E402
 from app.tenancy.models import ControlBase, Tenant, TenantHostname  # noqa: E402
 from app.tenancy.provisioning import BACKEND_DIR, provision_tenant_database  # noqa: E402
@@ -80,6 +82,8 @@ from app.tenancy.registry import (  # noqa: E402
     get_engine_registry,
 )
 from app.tenancy.resolver import TenantResolver, get_tenant_resolver  # noqa: E402
+from app.workers import enqueue as enqueue_module  # noqa: E402
+from app.workers.tasks import DELIVERIES  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -358,7 +362,7 @@ _active_fake_redis: FakeRedis | None = None
 def fake_redis(monkeypatch) -> Iterator[FakeRedis]:
     global _active_fake_redis
     fake = FakeRedis()
-    for module in (auth_api, bookings_api, sessions, rate_limit):
+    for module in (auth_api, bookings_api, sessions, rate_limit, notifications):
         monkeypatch.setattr(module, "redis_client", fake)
     _active_fake_redis = fake
     yield fake
@@ -379,8 +383,46 @@ def outbox(monkeypatch) -> list[SentLink]:
     async def _capture(to: str, token: str, base_url: str) -> None:
         sent.append(SentLink(to, token, base_url))
 
-    monkeypatch.setattr(auth_api, "send_magic_link", _capture)
+    monkeypatch.setattr(notifications, "send_magic_link", _capture)
     return sent
+
+
+class QueuedJob(NamedTuple):
+    task: str  # Celery task name
+    payload: dict  # the task's kwargs, exactly as they would go to the broker
+
+
+class Jobs(list):
+    """Jobs the app queued (`QueuedJob`s), in order. With `run_inline` (the default) each one
+    also runs in-process right away, through the real job body (`app.workers.tasks.
+    DELIVERIES`) with a `JobTenancy` on the test control plane and registry, so a magic link
+    lands in `outbox` before the request returns. Tests of the queueing itself set
+    `run_inline = False`."""
+
+    def __init__(self, tenancy: JobTenancy | None) -> None:
+        super().__init__()
+        self.tenancy = tenancy
+        self.run_inline = True
+
+    def of(self, task: str) -> list[dict]:
+        return [job.payload for job in self if job.task == task]
+
+
+@pytest.fixture(autouse=True)
+def jobs(monkeypatch) -> Jobs:
+    """Replaces the broker in every test (no test ever publishes to Redis). Without a
+    tenancy (unit tests) jobs are only recorded; `client` gives it one."""
+    queued = Jobs(None)
+
+    async def _enqueue(task, payload) -> None:
+        # What the broker would get: JSON. Fails here if a payload isn't serialisable.
+        payload = json.loads(json.dumps(payload))
+        queued.append(QueuedJob(task.name, payload))
+        if queued.run_inline and queued.tenancy is not None:
+            await DELIVERIES[task.name](**payload, tenancy=queued.tenancy)
+
+    monkeypatch.setattr(enqueue_module, "_enqueue", _enqueue)
+    return queued
 
 
 @pytest.fixture
@@ -392,12 +434,24 @@ async def resolver(control_sessionmaker) -> AsyncIterator[TenantResolver]:
 
 
 @pytest.fixture
+async def job_tenancy(registry: RecordingRegistry) -> AsyncIterator[JobTenancy]:
+    """How jobs reach their tenant in tests: the control plane as the read-only role, and
+    the same recording registry as the app."""
+    engine = create_async_engine(control_app_url(), poolclass=NullPool)
+    yield JobTenancy(async_sessionmaker(engine, expire_on_commit=False), lambda: registry)
+    await engine.dispose()
+
+
+@pytest.fixture
 async def client(
     resolver: TenantResolver,
     registry: RecordingRegistry,
     fake_redis: FakeRedis,
     outbox: list[SentLink],
+    jobs: Jobs,
+    job_tenancy: JobTenancy,
 ) -> AsyncIterator[AsyncClient]:
+    jobs.tenancy = job_tenancy
     app.dependency_overrides[get_tenant_resolver] = lambda: resolver
     app.dependency_overrides[get_engine_registry] = lambda: registry
     # Like the frontend, the client sends the CSRF header (ADR 0003) on every request. CSRF

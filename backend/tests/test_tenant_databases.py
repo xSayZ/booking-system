@@ -84,6 +84,7 @@ async def test_app_refuses_to_start_without_master_secret(monkeypatch):
 
     monkeypatch.setattr(main_module, "assert_control_role_is_read_only", _read_only)
     monkeypatch.setattr(registry_module, "_registry", None)
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.se")  # production needs it too (P0-9)
     monkeypatch.delenv("TENANT_DB_MASTER_SECRET", raising=False)
     with pytest.raises(ConfigError, match="TENANT_DB_MASTER_SECRET"):
         async with lifespan(app):
@@ -226,14 +227,25 @@ def _engine_violations(source: str, filename: str) -> list[str]:
     return problems
 
 
-def test_api_and_core_get_tenant_engines_only_through_the_registry():
-    """No code under app/api or app/core creates an engine or connection, or reaches for a
-    non-tenant engine: tenant data is only reachable through `get_db` → the registry."""
+# The only package that may build engines, open connections or use the control-plane engine.
+_ENGINE_ALLOWLIST = ("tenancy",)
+
+
+def test_app_gets_tenant_engines_only_through_the_registry():
+    """No code under app/ outside app/tenancy creates an engine or connection, or reaches for
+    a non-tenant engine: tenant data is only reachable through the registry, via `get_db`
+    (requests) or `JobTenancy` (background jobs, ADR 0004)."""
     problems = []
-    for package in ("api", "core"):
-        for path in sorted((APP_DIR / package).rglob("*.py")):
-            problems += _engine_violations(path.read_text(encoding="utf-8"), path.name)
+    checked = set()
+    for path in sorted(APP_DIR.rglob("*.py")):
+        relative = path.relative_to(APP_DIR)
+        if relative.parts[0] in _ENGINE_ALLOWLIST:
+            continue
+        checked.add(relative.parts[0])
+        problems += _engine_violations(path.read_text(encoding="utf-8"), str(relative))
     assert problems == []
+    # The guard really walks every package, workers included (P0-9).
+    assert {"api", "core", "models", "workers", "main.py"} <= checked
 
 
 def test_engine_guard_detects_violations():

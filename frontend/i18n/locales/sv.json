@@ -3,7 +3,17 @@
     "signOut": "Logga ut",
     "signingOut": "Loggar ut …",
     "signOutFailed": "Utloggningen misslyckades och du är fortfarande inloggad. Försök igen.",
-    "tooManyAttempts": "För många inloggningsförsök. Vänta en stund och försök sedan igen."
+    "tooManyAttempts": "För många inloggningsförsök. Vänta en stund och försök sedan igen.",
+    "login": {
+      "emailLabel": "E-postadress",
+      "emailPlaceholder": "namn{'@'}exempel.se",
+      "emailInvalid": "Ange en giltig e-postadress, till exempel namn{'@'}exempel.se.",
+      "send": "Skicka inloggningslänk",
+      "sending": "Skickar …",
+      "sentTitle": "Länk skickad!",
+      "sentTo": "Vi har skickat en inloggningslänk till",
+      "back": "← Tillbaka"
+    }
   },
   "dashboard": {
     "greeting": "Hej, {name}!",

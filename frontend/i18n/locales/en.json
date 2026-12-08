@@ -3,7 +3,17 @@
     "signOut": "Sign out",
     "signingOut": "Signing out…",
     "signOutFailed": "Sign-out failed and you are still signed in. Please try again.",
-    "tooManyAttempts": "Too many sign-in attempts. Please wait a while and try again."
+    "tooManyAttempts": "Too many sign-in attempts. Please wait a while and try again.",
+    "login": {
+      "emailLabel": "Email address",
+      "emailPlaceholder": "name{'@'}example.com",
+      "emailInvalid": "Enter a valid email address, for example name{'@'}example.com.",
+      "send": "Send sign-in link",
+      "sending": "Sending…",
+      "sentTitle": "Link sent!",
+      "sentTo": "We have sent a sign-in link to",
+      "back": "← Back"
+    }
   },
   "dashboard": {
     "greeting": "Hi, {name}!",

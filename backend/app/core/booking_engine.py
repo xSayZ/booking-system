@@ -14,6 +14,8 @@ from app.models.location import Location
 from app.models.resource import Resource
 from app.models.room import Room
 from app.models.user import User
+from app.tenancy.resolver import ResolvedTenant
+from app.workers.enqueue import enqueue_booking_cancellation
 
 
 def lock_key(tenant_id: UUID, entity_id: UUID, start: datetime, end: datetime) -> str:
@@ -204,11 +206,14 @@ async def create_booking(
 
 async def cancel_booking(
     db: AsyncSession,
+    tenant: ResolvedTenant,
     booking_id: UUID,
     cancelled_by: User,
     reason: str,
     send_email: bool = False,
 ) -> Booking:
+    """Cancel as the owner or an admin. `send_email` (honoured for admins only) queues a
+    cancellation email, with the reason, to the booking's owner (ADR 0004)."""
     booking = await get_tenant_booking(db, booking_id)
 
     if booking.status == "cancelled":
@@ -228,7 +233,8 @@ async def cancel_booking(
     await db.commit()
     await db.refresh(booking)
 
-    # TODO: if send_email and is_admin — send cancellation email to user
+    if send_email and is_admin:
+        await enqueue_booking_cancellation(tenant, booking.id)
 
     return booking
 

@@ -51,6 +51,8 @@ which tenants exist.
    **expand/contract** (backwards compatible with the previous app version). The control plane
    has its own separate Alembic history.
 8. **Background jobs** (Celery) carry `tenant_id` explicitly in every task payload.
+   *(P0-9, ADR 0004: plus the request's hostname; the job resolves the pair in the control
+   plane and gets its session from the registry.)*
 9. **`instance_id` columns become redundant** inside tenant databases and get dropped in P0-2
    (the API stops accepting them right away).
 10. **Provisioning:** creating a tenant runs `CREATE DATABASE` + role, migrations to head, then
@@ -99,7 +101,8 @@ which tenants exist.
   `TENANT_DB_MAX_ENGINES` (default 50), evicted engines are disposed. Creation happens under a
   lock, so concurrent first requests share one engine. `get_db` depends on `get_tenant` and
   yields a session from that tenant's engine; there is no shared tenant engine. A guard test
-  fails if code under `app/api` or `app/core` creates an engine or connection itself.
+  fails if code under `app/` outside `app/tenancy` (widened from `app/api` and `app/core` in
+  P0-9) creates an engine or connection itself.
 - **Roles.** Each tenant role is `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE`, owns its database
   and `public` schema (so migrations run as the tenant role), and `CONNECT`/`TEMPORARY` are
   revoked from `PUBLIC` on each tenant DB and on the cluster's non-tenant DBs (`postgres`,

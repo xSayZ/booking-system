@@ -18,6 +18,7 @@ from app.core.redis import redis_client
 from app.models.booking import Booking
 from app.models.user import User
 from app.tenancy.resolver import ResolvedTenant, get_tenant
+from app.workers.enqueue import enqueue_booking_confirmation
 
 router = APIRouter(tags=["bookings"])
 
@@ -42,6 +43,7 @@ class BookingCreate(BaseModel):
 
 class BookingCancel(BaseModel):
     reason: str
+    # Email the owner about it (with the reason). Only honoured when an admin cancels.
     send_email: bool = False
 
 
@@ -139,14 +141,17 @@ async def get_booking(
 async def cancel_my_booking(
     booking_id: UUID,
     payload: BookingCancel,
+    tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     booking = await cancel_booking(
         db=db,
+        tenant=tenant,
         booking_id=booking_id,
         cancelled_by=current_user,
         reason=payload.reason,
+        send_email=payload.send_email,
     )
     return {"cancelled": True, "booking_id": str(booking.id)}
 
@@ -178,17 +183,22 @@ async def modify_booking(
 @router.patch("/api/admin/bookings/{booking_id}/acknowledge")
 async def acknowledge_booking(
     booking_id: UUID,
+    tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
     booking = await get_tenant_booking(db, booking_id)
+    already_acknowledged = booking.admin_status == "acknowledged"
 
     booking.admin_status = "acknowledged"
     booking.updated_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(booking)
 
-    # TODO: send confirmation email to user
+    # Tell the owner their booking is reviewed and confirmed (queued, ADR 0004), once:
+    # acknowledging again (a double click, a retry) sends nothing.
+    if not already_acknowledged:
+        await enqueue_booking_confirmation(tenant, booking.id)
 
     return {"acknowledged": True, "booking_id": str(booking.id)}
 
