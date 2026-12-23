@@ -10,6 +10,14 @@ services:
     env_file: .env
     environment:
       CONTROL_DATABASE_URL: ${CONTROL_DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${CONTROL_POSTGRES_DB:-booking_control}}
+      # Tenant databases (ADR 0001): the app connects to each tenant's own DB as its own role,
+      # password = HMAC(TENANT_DB_MASTER_SECRET, tenant_id). The dev default is NOT a secret.
+      TENANT_DB_HOST: ${TENANT_DB_HOST:-db}
+      TENANT_DB_PORT: ${TENANT_DB_PORT:-5432}
+      TENANT_DB_MASTER_SECRET: ${TENANT_DB_MASTER_SECRET:-dev-only-tenant-db-master-secret-not-for-prod}
+      # Only for `python -m app.tenancy provision` (creates DBs and roles); the app never uses
+      # it. In production, give it to the provisioning job only, never to the app.
+      TENANT_ADMIN_DATABASE_URL: ${TENANT_ADMIN_DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}}
     depends_on:
       db:
         condition: service_healthy
@@ -17,7 +25,8 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_started
-    # Control-plane schema is migrated on start (dev only). Tenant data: `alembic upgrade head`.
+    # Control-plane schema is migrated on start (dev only). Tenant DBs:
+    # `python -m app.tenancy provision --slug demo` (creates + migrates; see CLAUDE.md).
     command: sh -c "alembic -c alembic_control.ini upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
   frontend:

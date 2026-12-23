@@ -35,8 +35,8 @@ which tenants exist.
    path can obtain a session without a resolved tenant. Requests without a tenant (health,
    control-plane admin) use separate dependencies.
 4. **Each tenant has its own DB role**, with `CONNECT` only on its own database. Credentials
-   are stored in the secret store, referenced from the control plane, and not kept in the
-   control-plane table in plaintext. A bug in tenant routing then fails on authentication
+   are never kept in the control-plane table (for now derived from one master secret; see
+   "Tenant databases and credentials" below). A bug in tenant routing then fails on authentication
    instead of reading the wrong tenant's data.
 5. **Placement:** all tenant databases start on one managed EU cluster. The control plane
    stores a DSN per tenant, so a customer can be moved to a dedicated cluster (premium /
@@ -71,6 +71,52 @@ which tenants exist.
   docs are tenantless and work on any host; every other route depends on `get_tenant`
   (enforced by a route-enumeration test).
 - Links in emails use the resolved tenant hostname with `BASE_URL`'s scheme and port.
+
+## Tenant databases and credentials (added in P0-2b)
+- **Control plane → database.** `tenants` has `db_name` and `db_role` (unique, plain
+  lowercase identifiers enforced by a check constraint) and a nullable `db_host` (NULL = the
+  default cluster, `TENANT_DB_HOST`/`TENANT_DB_PORT`). Setting `db_host` moves a tenant to
+  another cluster; the registry notices the changed URL and replaces the engine (within the
+  resolver's 60 s cache).
+- **Credentials (deviation from §4's "secret store").** No password is stored anywhere per
+  tenant. The `TenantCredentials` interface (`app/tenancy/credentials.py`) has one
+  implementation: password = `HMAC-SHA256(TENANT_DB_MASTER_SECRET, tenant_id)`, hex. The app
+  refuses to start if the master secret is missing or shorter than 32 bytes.
+  Trade-off: one master secret unlocks every tenant DB (a leak of it is a leak of all
+  tenants, though the attacker still needs network access to the cluster), and rotating it
+  means re-setting every role's password (re-run provisioning) in step with the app's config.
+  In exchange there is nothing per tenant to store, sync or back up. A real secret store
+  (e.g. per-tenant passwords in Vault/KMS) can replace it behind the same interface without
+  touching the control plane.
+- **Engine registry** (`app/tenancy/registry.py`): the only place that creates engines for
+  tenant data. Lazy per tenant, `pool_size=2, max_overflow=3, pool_pre_ping`, LRU-capped at
+  `TENANT_DB_MAX_ENGINES` (default 50), evicted engines are disposed. Creation happens under a
+  lock, so concurrent first requests share one engine. `get_db` depends on `get_tenant` and
+  yields a session from that tenant's engine; there is no shared tenant engine. A guard test
+  fails if code under `app/api` or `app/core` creates an engine or connection itself.
+- **Roles.** Each tenant role is `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE`, owns its database
+  and `public` schema (so migrations run as the tenant role), and `CONNECT`/`TEMPORARY` are
+  revoked from `PUBLIC` on each tenant DB and on the cluster's non-tenant DBs (`postgres`,
+  the admin DB, the control plane). A test asserts that A's role can connect to none of
+  B's DB, the control plane, `postgres` or the admin DB. Note: the `pg_database` catalog is
+  still readable by every role on the cluster, so a tenant role that can run SQL can list
+  all database names (`tenant_<slug>`, i.e. customer names). Use opaque `db_name`s or a
+  dedicated cluster if that matters for a customer.
+- **Passwords never travel in SQL text.** Provisioning sends a client-computed
+  SCRAM-SHA-256 verifier as the role's `PASSWORD`, so server statement/error logs (and
+  pgaudit) can't capture the derived password.
+- **Provisioning** (`app/tenancy/provisioning.py`, `python -m app.tenancy provision`):
+  creates the role and DB with an admin connection (`TENANT_ADMIN_DATABASE_URL`, used only
+  by provisioning, never by the app), then runs the tenant Alembic history as the tenant
+  role. Idempotent; re-running re-sets the password.
+- **Migrations.** `alembic -x tenant=<slug> …` targets one tenant DB (looked up in the
+  control plane). A bare `alembic …` still targets `DATABASE_URL` as the dev/default DB.
+  P0-2c must: add `migrate --all` (per-tenant report, non-zero exit on any failure), make a
+  bare `alembic upgrade` without a tenant refuse to run outside dev, and run CI over ≥ 2
+  tenant DBs including the round-trip.
+- **`instance_id` is gone** from tenant tables (migration `d2b0_drop_instance_id`, a contract
+  step: pre-P0-2b app versions can't run against it). `instance_config` is now the tenant's
+  single settings row (`id = 1`).
 
 ## Alternatives considered
 - *Shared schema + `instance_id` + Row-Level Security:* cheapest to run, but isolation depends

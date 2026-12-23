@@ -1,3 +1,6 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from app.api.admin import router as admin_router
@@ -9,6 +12,16 @@ from app.api.resources import router as resources_router
 from app.api.rooms import router as rooms_router
 from app.api.users import router as users_router
 from app.api.windows import router as windows_router
+from app.tenancy.registry import dispose_engine_registry, get_engine_registry
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # Refuse to start without a strong TENANT_DB_MASTER_SECRET (raises TenantConfigError).
+    get_engine_registry()
+    yield
+    await dispose_engine_registry()
+
 
 app = FastAPI(
     title="Booking System API",
@@ -18,6 +31,7 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
     swagger_ui_init_oauth={},
     swagger_ui_parameters={"persistAuthorization": True},
+    lifespan=lifespan,
 )
 
 # No CORS: the browser reaches the API same-origin via the tenant's host (`/api` is

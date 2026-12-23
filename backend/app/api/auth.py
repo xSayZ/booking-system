@@ -37,10 +37,8 @@ async def request_magic_link(
     tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
 ):
-    # The same email may exist in several tenants: only this host's tenant counts.
-    result = await db.execute(
-        select(User).where(User.email == payload.email, User.instance_id == tenant.id)
-    )
+    # `db` is this host's tenant database: the same email in another tenant is never seen.
+    result = await db.execute(select(User).where(User.email == payload.email))
     user = result.scalar_one_or_none()
 
     if not user:
@@ -68,9 +66,7 @@ async def verify_magic_link(
     if not user_id:
         raise HTTPException(status_code=400, detail="Invalid or expired link")
 
-    result = await db.execute(
-        select(User).where(User.id == UUID(user_id), User.instance_id == tenant.id)
-    )
+    result = await db.execute(select(User).where(User.id == UUID(user_id)))
     user = result.scalar_one_or_none()
 
     if not user:

@@ -1,15 +1,15 @@
-import uuid
-
-from sqlalchemy import ARRAY, Boolean, Column, Enum, Integer, String
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import ARRAY, Boolean, CheckConstraint, Column, Enum, Integer, String
 
 from app.core.database import Base
 
 
 class InstanceConfig(Base):
-    __tablename__ = "instance_config"
+    """This tenant's settings: a single row (the database is the tenant, ADR 0001 §9)."""
 
-    instance_id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    __tablename__ = "instance_config"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_instance_config_single_row"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=False, default=1, server_default="1")
     name = Column(String, nullable=False)
     base_url = Column(String)
     auth_method = Column(

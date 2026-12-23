@@ -1,44 +1,73 @@
 """Shared test fixtures.
 
-Unit tests need nothing. Tests marked `integration` need two disposable Postgres databases:
-TEST_DATABASE_URL (tenant data) and TEST_CONTROL_DATABASE_URL (control plane, ADR 0001).
-CI provides both; locally see CLAUDE.md → Commands. Schemas are created from the
-SQLAlchemy models and dropped afterwards. Migrations are validated separately in CI
-(alembic upgrade + alembic check, for both histories).
+Unit tests need nothing. Tests marked `integration` need a disposable Postgres server:
 
-Requests reach a tenant through its Host header, as in production: `make_tenant` registers
-`host_for(tenant_id)` in the control plane, and `auth_header(user)` sends that Host.
+- TEST_DATABASE_URL: an admin (superuser) connection. Used only to provision the two tenant
+  databases below, as `TENANT_ADMIN_DATABASE_URL` is in production; tests never read tenant
+  data through it.
+- TEST_CONTROL_DATABASE_URL: the control plane (ADR 0001), schema created from the models.
+
+Two tenant databases, `tenant_a_test` and `tenant_b_test`, each with its own login role of
+the same name, are provisioned once per session through `app.tenancy.provisioning` (so they
+are built by the real tenant migrations) and dropped afterwards. CI provides the server;
+locally see CLAUDE.md → Commands.
+
+Requests reach a tenant through its Host header, as in production: `make_tenant` registers a
+tenant (slot A first, then B) with `host_for(tenant_id)` in the control plane, and
+`auth_header(user, tenant)` sends that Host. The app gets its sessions from the real
+`get_db` and an engine registry that connects with each tenant's own role.
 """
 
 import os
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from typing import NamedTuple
 
+import psycopg2
 import pytest
 from httpx import ASGITransport, AsyncClient
+from psycopg2 import sql
 from sqlalchemy import create_engine, make_url
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.engine import URL
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlalchemy.pool import NullPool
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 TEST_CONTROL_DATABASE_URL = os.environ.get("TEST_CONTROL_DATABASE_URL")
+TEST_MASTER_SECRET = "test-only-tenant-db-master-secret-0123456789"
 
-# The app reads DATABASE_URL / CONTROL_DATABASE_URL at import time; point them at the
-# test DBs before importing.
-if TEST_DATABASE_URL:
-    os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+# The app reads CONTROL_DATABASE_URL at import time; point it at the test DB first.
 if TEST_CONTROL_DATABASE_URL:
     os.environ["CONTROL_DATABASE_URL"] = TEST_CONTROL_DATABASE_URL
 
 from app.api import auth as auth_api  # noqa: E402
 from app.api import bookings as bookings_api  # noqa: E402
-from app.core.database import Base, get_db  # noqa: E402
+from app.core.database import Base  # noqa: E402
 from app.core.security import create_access_token  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Location, User  # noqa: E402
+from app.tenancy.credentials import (  # noqa: E402
+    HmacTenantCredentials,
+    TenantDatabase,
+    TenantDbSettings,
+    tenant_db_url,
+)
 from app.tenancy.models import ControlBase, Tenant, TenantHostname  # noqa: E402
+from app.tenancy.provisioning import provision_tenant_database  # noqa: E402
+from app.tenancy.registry import (  # noqa: E402
+    TenantEngineRegistry,
+    _default_engine_factory,
+    get_engine_registry,
+)
 from app.tenancy.resolver import TenantResolver, get_tenant_resolver  # noqa: E402
+
+# Tenant database slots, in the order `make_tenant` hands them out.
+TENANT_SLOTS = ("tenant_a_test", "tenant_b_test")
 
 
 def pytest_collection_modifyitems(config, items):
@@ -50,62 +79,157 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip)
 
 
+def _require_test_name(name: str | None, what: str) -> str:
+    # The fixtures DROP databases, roles and tables. Refuse anything not obviously a test one.
+    if not (name or "").endswith("test"):
+        pytest.exit(f"{what} must end in 'test' (got {name!r})", returncode=2)
+    return name  # type: ignore[return-value]
+
+
 def _require_test_db(url: str | None, var: str) -> str:
-    # The schema fixture DROPS ALL TABLES. Refuse anything that isn't obviously a test DB.
     if not url:
         pytest.exit(f"{var} must be set for integration tests", returncode=2)
-    if not (make_url(url).database or "").endswith("test"):
-        pytest.exit(f"{var} must name a database ending in 'test'", returncode=2)
+    _require_test_name(make_url(url).database, f"{var}'s database")
     return url
 
 
-def _recreate(url: str, metadata) -> None:
-    engine = create_engine(url.replace("+asyncpg", "+psycopg2"))
-    metadata.drop_all(engine)
-    metadata.create_all(engine)
-    engine.dispose()
+def _sync_url(url: str) -> str:
+    return url.replace("+asyncpg", "+psycopg2")
 
 
-def _drop(url: str, metadata) -> None:
-    engine = create_engine(url.replace("+asyncpg", "+psycopg2"))
-    metadata.drop_all(engine)
-    engine.dispose()
+def _admin_exec(statements: list[sql.Composable]) -> None:
+    u = make_url(TEST_DATABASE_URL)
+    conn = psycopg2.connect(
+        host=u.host, port=u.port or 5432, user=u.username, password=u.password, dbname=u.database
+    )
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            for statement in statements:
+                cur.execute(statement)
+    finally:
+        conn.close()
+
+
+def drop_tenant_dbs(names: tuple[str, ...] = TENANT_SLOTS) -> None:
+    """Drop test tenant databases and their roles (same name). Names must end in 'test'."""
+    statements: list[sql.Composable] = []
+    for name in names:
+        _require_test_name(name, "tenant database / role")
+        ident = sql.Identifier(name)
+        statements.append(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(ident))
+        statements.append(sql.SQL("DROP ROLE IF EXISTS {}").format(ident))
+    _admin_exec(statements)
+
+
+class ProvisionedDatabases(NamedTuple):
+    settings: TenantDbSettings
+    credentials: HmacTenantCredentials
+    tenants: tuple[TenantDatabase, ...]  # one per slot
+    admin_url: str
+    control_db: str
+
+    def url(self, db: TenantDatabase) -> URL:
+        return tenant_db_url(db, self.settings, self.credentials)
+
+    def provision(self, db: TenantDatabase, revision: str = "head") -> None:
+        _require_test_name(db.db_name, "tenant database")
+        _require_test_name(db.db_role, "tenant role")
+        provision_tenant_database(
+            db,
+            admin_url=self.admin_url,
+            settings=self.settings,
+            credentials=self.credentials,
+            revision=revision,
+            non_tenant_databases=[self.control_db],
+        )
 
 
 @pytest.fixture(scope="session")
-def _schema():
-    data_url = _require_test_db(TEST_DATABASE_URL, "TEST_DATABASE_URL")
+def _databases() -> Iterator[ProvisionedDatabases]:
+    admin_url = _require_test_db(TEST_DATABASE_URL, "TEST_DATABASE_URL")
     control_url = _require_test_db(TEST_CONTROL_DATABASE_URL, "TEST_CONTROL_DATABASE_URL")
-    if make_url(data_url).set(drivername="x") == make_url(control_url).set(drivername="x"):
+    if make_url(admin_url).database == make_url(control_url).database:
         pytest.exit("TEST_CONTROL_DATABASE_URL must differ from TEST_DATABASE_URL", returncode=2)
-    _recreate(data_url, Base.metadata)
-    _recreate(control_url, ControlBase.metadata)
-    yield
-    _drop(data_url, Base.metadata)
-    _drop(control_url, ControlBase.metadata)
+
+    control = create_engine(_sync_url(control_url))
+    ControlBase.metadata.drop_all(control)
+    ControlBase.metadata.create_all(control)
+
+    admin = make_url(admin_url)
+    settings = TenantDbSettings(
+        host=admin.host or "localhost",
+        port=admin.port or 5432,
+        max_engines=10,
+        master_secret=TEST_MASTER_SECRET,
+    )
+    credentials = HmacTenantCredentials(TEST_MASTER_SECRET)
+    drop_tenant_dbs()
+    tenants = tuple(
+        TenantDatabase(tenant_id=uuid.uuid4(), db_name=name, db_role=name) for name in TENANT_SLOTS
+    )
+    databases = ProvisionedDatabases(
+        settings, credentials, tenants, admin_url, make_url(control_url).database
+    )
+    for db in tenants:
+        databases.provision(db)
+    yield databases
+
+    drop_tenant_dbs()
+    ControlBase.metadata.drop_all(control)
+    control.dispose()
 
 
 @pytest.fixture
-async def db(_schema) -> AsyncIterator[AsyncSession]:
-    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
-    maker = async_sessionmaker(engine, expire_on_commit=False)
-    async with maker() as session:
-        yield session
-    # Clean all rows between tests so each test starts from an empty database.
-    async with engine.begin() as conn:
-        for table in reversed(Base.metadata.sorted_tables):
-            await conn.execute(table.delete())
-    await engine.dispose()
-
-
-@pytest.fixture
-async def control_sessionmaker(_schema) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+async def control_sessionmaker(_databases) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     engine = create_async_engine(TEST_CONTROL_DATABASE_URL, poolclass=NullPool)
     yield async_sessionmaker(engine, expire_on_commit=False)
     async with engine.begin() as conn:
         for table in reversed(ControlBase.metadata.sorted_tables):
             await conn.execute(table.delete())
     await engine.dispose()
+
+
+@pytest.fixture
+async def tenant_engines(_databases: ProvisionedDatabases) -> AsyncIterator[dict[str, AsyncEngine]]:
+    """Test-side engines (as each tenant's own role) for seeding and inspecting data.
+    Separate from the app's registry, so registry assertions only see the app's use."""
+    engines = {
+        db.db_name: create_async_engine(_databases.url(db), poolclass=NullPool)
+        for db in _databases.tenants
+    }
+    yield engines
+    # Clean all rows between tests so each test starts from empty databases.
+    for engine in engines.values():
+        async with engine.begin() as conn:
+            for table in reversed(Base.metadata.sorted_tables):
+                await conn.execute(table.delete())
+        await engine.dispose()
+
+
+class RecordingRegistry(TenantEngineRegistry):
+    """The real registry, recording which tenants' engines were created and requested."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        self.created: list[str] = []  # database names, in creation order
+        self.requested: list[uuid.UUID] = []
+
+        def _factory(url: URL) -> AsyncEngine:
+            self.created.append(url.database)
+            return _default_engine_factory(url)
+
+        super().__init__(*args, engine_factory=_factory, **kwargs)
+
+    async def engine_for(self, db: TenantDatabase) -> AsyncEngine:
+        self.requested.append(db.tenant_id)
+        return await super().engine_for(db)
+
+
+@pytest.fixture
+async def registry(_databases: ProvisionedDatabases) -> AsyncIterator[RecordingRegistry]:
+    reg = RecordingRegistry(_databases.settings, _databases.credentials)
+    yield reg
+    await reg.dispose_all()
 
 
 class _NullLock:
@@ -168,17 +292,14 @@ def outbox(monkeypatch) -> list[SentLink]:
 
 @pytest.fixture
 async def client(
-    db: AsyncSession,
     control_sessionmaker: async_sessionmaker[AsyncSession],
+    registry: RecordingRegistry,
     fake_redis: FakeRedis,
     outbox: list[SentLink],
 ) -> AsyncIterator[AsyncClient]:
-    async def _override_db():
-        yield db
-
     resolver = TenantResolver(control_sessionmaker)
-    app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[get_tenant_resolver] = lambda: resolver
+    app.dependency_overrides[get_engine_registry] = lambda: registry
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
     app.dependency_overrides.clear()
@@ -192,6 +313,8 @@ def host_for(tenant_id: uuid.UUID) -> str:
 class TenantFixture(NamedTuple):
     id: uuid.UUID
     location: Location
+    db: AsyncSession  # test-side session on this tenant's own database
+    database: TenantDatabase
 
     @property
     def host(self) -> str:
@@ -199,46 +322,64 @@ class TenantFixture(NamedTuple):
 
 
 @pytest.fixture
-def make_tenant(db: AsyncSession, control_sessionmaker: async_sessionmaker[AsyncSession]):
-    """Register a tenant + hostname in the control plane and create one location for it.
-
-    Unpacks as `(tenant_id, location)`; `.host` is its hostname. In P0-2a the tenant id is
-    the `instance_id` on the (shared) data tables.
-    """
+async def make_tenant(
+    _databases: ProvisionedDatabases,
+    tenant_engines: dict[str, AsyncEngine],
+    control_sessionmaker: async_sessionmaker[AsyncSession],
+):
+    """Register a tenant (database slot A, then B) + hostname in the control plane and
+    create one location in its database. Unpacks as `(id, location, db, database)`."""
+    free = list(_databases.tenants)
+    sessions: list[AsyncSession] = []
 
     async def _make(name: str = "Tenant", *, status: str = "active") -> TenantFixture:
-        tenant_id = uuid.uuid4()
+        if not free:
+            raise RuntimeError(f"only {len(TENANT_SLOTS)} tenant databases are provisioned")
+        database = free.pop(0)
         async with control_sessionmaker() as control, control.begin():
-            slug = f"{name.lower()}-{tenant_id.hex[:8]}"
-            control.add(Tenant(id=tenant_id, slug=slug, name=name, status=status))
+            control.add(
+                Tenant(
+                    id=database.tenant_id,
+                    slug=f"{name.lower()}-{database.tenant_id.hex[:8]}",
+                    name=name,
+                    status=status,
+                    db_name=database.db_name,
+                    db_role=database.db_role,
+                )
+            )
             await control.flush()
-            control.add(TenantHostname(hostname=host_for(tenant_id), tenant_id=tenant_id))
-        location = Location(instance_id=tenant_id, name=f"{name} HQ", active=True)
-        db.add(location)
-        await db.commit()
-        return TenantFixture(tenant_id, location)
+            control.add(
+                TenantHostname(hostname=host_for(database.tenant_id), tenant_id=database.tenant_id)
+            )
+        session = AsyncSession(tenant_engines[database.db_name], expire_on_commit=False)
+        sessions.append(session)
+        location = Location(name=f"{name} HQ", active=True)
+        session.add(location)
+        await session.commit()
+        return TenantFixture(database.tenant_id, location, session, database)
 
-    return _make
+    yield _make
+    for session in sessions:
+        await session.close()
 
 
 @pytest.fixture
-def make_user(db: AsyncSession):
+def make_user():
     async def _make(
-        instance_id: uuid.UUID,
+        tenant: TenantFixture,
         *,
         email: str | None = None,
         is_admin: bool = False,
         is_super_admin: bool = False,
     ) -> User:
         user = User(
-            instance_id=instance_id,
             email=email or f"{uuid.uuid4().hex[:8]}@example.org",
             name="Test User",
             is_admin=is_admin,
             is_super_admin=is_super_admin,
         )
-        db.add(user)
-        await db.commit()
+        tenant.db.add(user)
+        await tenant.db.commit()
         return user
 
     return _make
@@ -248,9 +389,9 @@ def token_for(user_id: uuid.UUID, tenant_id: uuid.UUID) -> str:
     return create_access_token(user_id=user_id, tenant_id=tenant_id)
 
 
-def auth_header(user: User) -> dict[str, str]:
-    """Headers for a request as `user` on their own tenant's host (token + Host)."""
+def auth_header(user: User, tenant: TenantFixture) -> dict[str, str]:
+    """Headers for a request as `user` on `tenant`'s host (token + Host)."""
     return {
-        "Authorization": f"Bearer {token_for(user.id, user.instance_id)}",
-        "Host": host_for(user.instance_id),
+        "Authorization": f"Bearer {token_for(user.id, tenant.id)}",
+        "Host": tenant.host,
     }

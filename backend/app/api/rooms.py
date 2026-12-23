@@ -9,13 +9,12 @@ from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_role
 from app.models.room import Room
 from app.models.user import User
-from app.tenancy.resolver import ResolvedTenant, get_tenant
 
 router = APIRouter(tags=["rooms"])
 
 
 class RoomCreate(BaseModel):
-    # No instance_id: set server-side from the resolved tenant (extra fields are ignored).
+    # No instance_id: the tenant is the database (extra fields are ignored).
     name: str
     location_id: UUID
     capacity: int | None = None
@@ -29,7 +28,6 @@ class RoomResponse(BaseModel):
     id: UUID
     name: str
     location_id: UUID
-    instance_id: UUID
     capacity: int | None
     floor: str | None
     address_detail: str | None
@@ -74,11 +72,10 @@ async def get_room(
 @router.post("/api/admin/rooms", response_model=RoomResponse)
 async def create_room(
     payload: RoomCreate,
-    tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    room = Room(**payload.model_dump(), instance_id=tenant.id)
+    room = Room(**payload.model_dump())
     db.add(room)
     await db.commit()
     await db.refresh(room)

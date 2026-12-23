@@ -52,7 +52,6 @@ class BookingResponse(BaseModel):
     entity_id: UUID
     entity_type: str
     location_id: UUID
-    instance_id: UUID
     booked_by: UUID
     start_time: datetime
     end_time: datetime
@@ -126,13 +125,11 @@ async def get_booking(
 async def cancel_my_booking(
     booking_id: UUID,
     payload: BookingCancel,
-    tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     booking = await cancel_booking(
         db=db,
-        tenant_id=tenant.id,
         booking_id=booking_id,
         cancelled_by=current_user,
         reason=payload.reason,
@@ -167,11 +164,10 @@ async def modify_booking(
 @router.patch("/api/admin/bookings/{booking_id}/acknowledge")
 async def acknowledge_booking(
     booking_id: UUID,
-    tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    booking = await get_tenant_booking(db, tenant.id, booking_id)
+    booking = await get_tenant_booking(db, booking_id)
 
     booking.admin_status = "acknowledged"
     booking.updated_at = datetime.now(UTC)
@@ -186,11 +182,10 @@ async def acknowledge_booking(
 @router.patch("/api/admin/bookings/{booking_id}/flag")
 async def flag_booking(
     booking_id: UUID,
-    tenant: ResolvedTenant = Depends(get_tenant),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    booking = await get_tenant_booking(db, tenant.id, booking_id)
+    booking = await get_tenant_booking(db, booking_id)
 
     booking.admin_status = "flagged"
     booking.updated_at = datetime.now(UTC)

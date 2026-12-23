@@ -66,8 +66,9 @@ jobs:
       - name: Deploy
         # Hosting is not chosen yet (roadmap P2-3, EU/Swedish provider). Until then this
         # job only reports the image tag. Replace with the provider's deploy step, which must:
-        #   1. run `alembic -c alembic_control.ini upgrade head` (control plane), then
-        #      `alembic upgrade head` (tenant schema), as one-off release tasks
+        #   1. run `alembic -c alembic_control.ini upgrade head` (control plane), then the
+        #      tenant schema on every tenant DB (`alembic -x tenant=<slug> upgrade head` per
+        #      tenant until P0-2c's `python -m app.tenancy migrate --all`), as release tasks
         #   2. roll out backend + frontend images tagged sha-${{ github.sha }}
         #   3. smoke-test /api/health
         run: echo "Would deploy sha-${{ github.sha }} to staging (no hosting configured yet)"

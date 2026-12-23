@@ -10,7 +10,6 @@ class Resource(Base):
     __tablename__ = "resources"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    instance_id = Column(UUID(as_uuid=True), nullable=False)
     location_id = Column(UUID(as_uuid=True), ForeignKey("locations.id"), nullable=False)
     name = Column(String, nullable=False)
     category = Column(String)
